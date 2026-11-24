@@ -214,10 +214,15 @@ cargo test -p sker-schema --test contract_conformance
 
 1. Trigger CI verification with an escalate comment:
    ```sh
+   # Prepare adjudications and PR context JSON files (supports file path per cli-ci.json, @path, or inline JSON)
+   echo '[{"rule_id": "SEC-001", "approver": "tech-lead", "head_sha": "abc1234", "action": "approve"}]' > .sker/adjudications.json
+   echo '{"pr_number": 42, "author_login": "contributor", "head_sha": "abc1234"}' > .sker/pr_context.json
+
    cargo run -p sker -- verify-credential \
-     --credential-file .sker/credential.json \
-     --adjudications '[{"rule_id": "SEC-001", "approver": "tech-lead", "head_sha": "abc1234", "action": "approve"}]' \
-     --pr-context '{"author": "contributor", "approvers": ["tech-lead"], "head_sha": "abc1234"}'
+     --credential .sker/credential.json \
+     --report .sker/report.json \
+     --adjudications .sker/adjudications.json \
+     --pr-context .sker/pr_context.json
    ```
 2. Verify authorization checks:
    *Expected*:
