@@ -26,6 +26,7 @@ fn sample_rule() -> RuleEntry {
             languages: vec![Language::Go],
             description: "call to fmt.Printf".into(),
             pattern: "fmt.Printf($FMT, $$$ARGS)".into(),
+            engine: None,
             detector: None,
             ast_rule: None,
         }],

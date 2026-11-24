@@ -495,6 +495,8 @@ pub struct RuleSignal {
     pub detector: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ast_rule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<ParserEngine>,
 }
 
 #[derive(
@@ -521,7 +523,36 @@ pub enum Language {
     Infra,
     Rust,
     Any,
+    Sql,
+    Dockerfile,
+    Hcl,
+    Java,
 }
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum ParserEngine {
+    #[serde(rename = "ast-grep")]
+    AstGrep,
+    Regex,
+    Sqlparser,
+    #[serde(rename = "dockerfile-parser")]
+    DockerfileParser,
+}
+
+pub type EngineKind = ParserEngine;
 
 #[derive(
     Debug,

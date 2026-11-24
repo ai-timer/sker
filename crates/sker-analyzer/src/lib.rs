@@ -81,6 +81,7 @@ mod tests {
                 languages: vec![Language::Go],
                 description: "log call".into(),
                 pattern: "fmt.Printf($FMT, $$$ARGS)".into(),
+                engine: None,
                 detector: None,
                 ast_rule: None,
             }],

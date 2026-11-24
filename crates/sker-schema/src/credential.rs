@@ -175,6 +175,8 @@ pub struct RuleMatch {
     pub paths: Vec<String>,
     pub summary: String,
     pub score: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recall_track: Option<crate::RecallTrack>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -184,6 +186,8 @@ pub struct ConsultResponse {
     pub matches: Vec<RuleMatch>,
     pub bundle_sha256: String,
     pub trace: Option<ConsultTraceEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_mode: Option<crate::RetrievalMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -202,12 +206,14 @@ pub enum SearchStatus {
     NoMatch,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchResponse {
     pub status: SearchStatus,
     pub rules: Vec<RuleEntry>,
     pub bundle_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval_mode: Option<crate::RetrievalMode>,
 }
 
 pub fn validate_query_paths(paths: &[String]) -> Result<(), RetrievalError> {

@@ -193,7 +193,17 @@ pub struct HealthNotice {
     pub first_detected_at: String,
     pub message: String,
     pub action: HealthAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consecutive_noisy_windows: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days_since_last_hit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activated_at: Option<String>,
 }
+
+pub type HealthSnapshot = HealthNotice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -217,4 +227,51 @@ pub enum HealthAction {
 pub enum RuleLifecycle {
     Ordinary { cooldown_hours: u32 },
     IncidentHotfix { hotfix_expires_at: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimedState {
+    Comply,
+    NotTriggeredInLogic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HumanSampleVerdict {
+    Agree,
+    FalseComply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HumanSample {
+    pub sample_id: String,
+    pub reviewer: String,
+    pub credential_blake3: String,
+    pub rule_id: String,
+    pub claimed_state: ClaimedState,
+    pub verdict: HumanSampleVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_ref: Option<String>,
+    pub reviewed_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HumanSampleReceipt {
+    #[serde(default)]
+    pub accepted_sample_ids: Vec<String>,
+    #[serde(default)]
+    pub duplicate_sample_ids: Vec<String>,
+    #[serde(default)]
+    pub superseded_sample_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HumanSampleMetrics {
+    pub sample_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mismatch_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cohens_kappa: Option<f64>,
+    pub status: String,
 }

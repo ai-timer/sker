@@ -10,6 +10,9 @@ repository.workspace = true
 [dependencies]
 sker-schema = { path = "../sker-schema" }
 tantivy.workspace = true
+safetensors.workspace = true
+tokenizers.workspace = true
+unicode-normalization.workspace = true
 globset.workspace = true
 serde.workspace = true
 serde_json.workspace = true

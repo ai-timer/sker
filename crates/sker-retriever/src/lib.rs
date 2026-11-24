@@ -375,6 +375,7 @@ fn as_match(rule: &RuleEntry, score: f64) -> RuleMatch {
         paths: rule.scope.include_paths.clone(),
         summary: rule.description.clone(),
         score,
+        recall_track: None,
     }
 }
 fn checksum(bundle: &RuleBundle) -> String {
@@ -419,6 +420,7 @@ impl IntentRetriever for TantivyRetriever {
             matches,
             bundle_sha256: checksum(bundle),
             trace: None,
+            retrieval_mode: None,
         })
     }
     fn search(
@@ -458,6 +460,7 @@ impl IntentRetriever for TantivyRetriever {
             },
             rules,
             bundle_sha256: checksum(bundle),
+            retrieval_mode: None,
         })
     }
 }

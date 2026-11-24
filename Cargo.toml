@@ -24,7 +24,7 @@ description = "Sker: offline-first negative knowledge guardrails and auditable c
 ast-grep-core = "0.51.3"
 ast-grep-language = "0.51.3"
 ast-grep-config = "0.51.3"
-rmcp = { version = "3.10.0", features = ["server", "macros", "transport-io", "schemars"] }
+rmcp = { version = "3.10.0", features = ["server", "macros", "transport-io", "schemars", "transport-streamable-http-server"] }
 gix = { version = "0.90.0", default-features = false, features = [
   "sha1",
   "revision",
@@ -35,11 +35,18 @@ gix = { version = "0.90.0", default-features = false, features = [
   "dirwalk",
   "worktree-mutation",
 ] }
-tantivy = "0.27.0"
+tantivy = { version = "0.27.0", default-features = false, features = ["mmap", "stopwords", "lz4-compression", "stemmer"] }
 blake3 = "1.8"
 rkyv = { version = "0.8", features = ["bytecheck"] }
 schemars = "1.2"
 sha2 = "0.10"
+sqlparser = { version = "0.64", default-features = false, features = ["visitor"] }
+dockerfile-parser = "0.9.0"
+safetensors = "0.8"
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+tar = "0.4"
+unicode-normalization = "0.1"
 
 # 通用工程库
 serde = { version = "1.0", features = ["derive"] }
@@ -51,6 +58,7 @@ thiserror = "2.0"
 anyhow = "1.0"
 globset = "0.4"
 axum = "0.8"
+ureq = { version = "3.5.2", features = ["json"] }
 sqlx = { version = "0.8", features = [
   "runtime-tokio",
   "tls-rustls-ring",

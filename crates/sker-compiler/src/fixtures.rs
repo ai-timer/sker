@@ -98,7 +98,11 @@ fn triggers(rule: &RuleEntry, source: &str, path: &str) -> bool {
                         Language::Typescript => "typescript",
                         Language::Yaml | Language::Infra => "yaml",
                         Language::Rust => "rust",
-                        Language::Any => return None,
+                        Language::Any
+                        | Language::Sql
+                        | Language::Dockerfile
+                        | Language::Hcl
+                        | Language::Java => return None,
                     };
                     let lang: SupportLang = alias.parse().ok()?;
                     let matcher = Pattern::new(&signal.pattern, lang);

@@ -77,6 +77,7 @@ fn make_500_rules() -> Vec<RuleEntry> {
                 languages: vec![lang],
                 description: format!("Signal for rule {i}"),
                 pattern,
+                engine: None,
                 detector: None,
                 ast_rule: None,
             }],
