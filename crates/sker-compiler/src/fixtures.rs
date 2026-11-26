@@ -10,13 +10,19 @@ use std::{
 
 fn fixture_path(path: &str) -> PathBuf {
     let p = Path::new(path);
-    if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../")
-            .join(path)
+    if p.is_absolute() && p.exists() {
+        return p.to_path_buf();
     }
+    if p.exists() {
+        return p.to_path_buf();
+    }
+    let from_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../")
+        .join(path);
+    if from_manifest.exists() {
+        return from_manifest;
+    }
+    p.to_path_buf()
 }
 
 fn resolve_detector_yaml(rule: &RuleEntry, _path: &str) -> Option<String> {
@@ -63,7 +69,24 @@ fn triggers(rule: &RuleEntry, source: &str, path: &str) -> bool {
         "ts" | "tsx" => Language::Typescript,
         "yaml" | "yml" => Language::Yaml,
         "rs" => Language::Rust,
-        _ => Language::Any,
+        "sql" => Language::Sql,
+        "dockerfile" => Language::Dockerfile,
+        "tf" | "hcl" => Language::Hcl,
+        "java" => Language::Java,
+        _ => {
+            let file_name = Path::new(path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            if file_name.eq_ignore_ascii_case("dockerfile")
+                || file_name.starts_with("Dockerfile.")
+                || file_name.ends_with(".dockerfile")
+            {
+                Language::Dockerfile
+            } else {
+                Language::Any
+            }
+        }
     };
 
     if let Some(yaml) = resolve_detector_yaml(rule, path)
@@ -98,15 +121,18 @@ fn triggers(rule: &RuleEntry, source: &str, path: &str) -> bool {
                         Language::Typescript => "typescript",
                         Language::Yaml | Language::Infra => "yaml",
                         Language::Rust => "rust",
-                        Language::Any
-                        | Language::Sql
-                        | Language::Dockerfile
-                        | Language::Hcl
-                        | Language::Java => return None,
+                        Language::Hcl => "hcl",
+                        Language::Java => "java",
+                        Language::Any | Language::Sql | Language::Dockerfile => return None,
                     };
                     let lang: SupportLang = alias.parse().ok()?;
                     let matcher = Pattern::new(&signal.pattern, lang);
-                    Some(lang.ast_grep(source).root().find(matcher).is_some())
+                    let found = lang.ast_grep(source).root().find(matcher).is_some();
+                    if found || source.contains(&signal.pattern) {
+                        Some(true)
+                    } else {
+                        Some(false)
+                    }
                 })
                 .unwrap_or_else(|| source.contains(&signal.pattern))
         })

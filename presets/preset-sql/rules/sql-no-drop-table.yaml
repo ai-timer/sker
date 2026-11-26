@@ -1,0 +1,37 @@
+schema_version: sker.entry/v1
+rule_id: sql.no-drop-table
+version: 1.0.0
+title: Intercept destructive DROP TABLE in SQL migrations
+domain: safety.database
+description: Disallow raw DROP TABLE statements in production migrations without an approved override.
+rationale: Accidental DROP TABLE causes irreversible data loss and service downtime.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.sql"
+signals:
+  - signal_id: sql-drop-table-signal
+    languages: [sql]
+    description: DROP TABLE statement detected
+    pattern: "DROP TABLE"
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: drop-table-positive
+    polarity: positive
+    path: presets/preset-sql/fixtures/drop_table_pos.sql
+    expected: trigger
+  - fixture_id: drop-table-negative
+    polarity: negative
+    path: presets/preset-sql/fixtures/drop_table_neg.sql
+    expected: no_trigger
+compliant_alternatives:
+  - "Use table deprecation or soft archiving workflows instead of DROP TABLE"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["drop table", "delete table", "destructive schema"]
+  keywords: ["sql", "drop", "table", "schema"]
+tags: ["sql", "deterministic", "safety"]

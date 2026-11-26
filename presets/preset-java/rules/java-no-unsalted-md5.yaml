@@ -1,0 +1,37 @@
+schema_version: sker.entry/v1
+rule_id: java.no-unsalted-md5
+version: 1.0.0
+title: Disallow broken MD5 hash algorithm in Java cryptographic operations
+domain: security.cryptography
+description: Do not use MessageDigest.getInstance("MD5") for hashing sensitive values or credentials.
+rationale: MD5 is collision-vulnerable and cryptographically broken.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.java"
+signals:
+  - signal_id: java-md5-digest
+    languages: [java]
+    description: MessageDigest.getInstance with MD5 algorithm detected
+    pattern: 'MessageDigest.getInstance("MD5")'
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: hash-positive
+    polarity: positive
+    path: presets/preset-java/fixtures/hash_pos.java
+    expected: trigger
+  - fixture_id: hash-negative
+    polarity: negative
+    path: presets/preset-java/fixtures/hash_neg.java
+    expected: no_trigger
+compliant_alternatives:
+  - "Use SHA-256 / SHA-512 or modern password hashing like Argon2 or PBKDF2"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["java md5", "weak hash", "broken crypto", "unsalted md5"]
+  keywords: ["java", "crypto", "hash", "md5"]
+tags: ["java", "deterministic", "security"]

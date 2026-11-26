@@ -1,8 +1,15 @@
 use serde::{Deserialize, Serialize};
-use sker_schema::{CompileError, RuleEntry, RuleSource, RuleSourceKind, SourceLock};
+use sker_schema::{
+    CompileError, RemoteLock, RemotePlaybookRef, RuleEntry, RuleSource, RuleSourceKind, SourceLock,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
+};
+
+use crate::{
+    cache::{compute_directory_content_sha256, default_cache_dir},
+    remote::RemoteSyncer,
 };
 
 #[derive(Deserialize)]
@@ -27,6 +34,8 @@ pub struct LockSource {
     pub version: String,
     pub path: String,
     pub content_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteLock>,
 }
 
 #[derive(Deserialize, Default)]
@@ -40,13 +49,22 @@ struct SkerConfigFile {
 enum ExtendsConfig {
     Path(String),
     Detailed {
-        path: String,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        url: Option<String>,
         #[serde(default)]
         kind: Option<RuleSourceKind>,
         #[serde(default)]
         source_id: Option<String>,
         #[serde(default)]
         version: Option<String>,
+        #[serde(default, rename = "ref")]
+        ref_name: Option<String>,
+        #[serde(default)]
+        token_env: Option<String>,
+        #[serde(default)]
+        subpath: Option<PathBuf>,
     },
 }
 
@@ -69,6 +87,7 @@ fn yaml<T: for<'de> Deserialize<'de>>(bytes: &[u8], path: &Path) -> Result<T, Co
 
 /// Loads federated rule sources declared in root .sker.yaml `extends` configuration.
 /// Manages .sker.lock creation, verification, and --update-lock refresh.
+/// Supports both local paths and remote playbook references (HTTPS archive / Git tag).
 pub fn load_federated_sources(
     root: impl AsRef<Path>,
     update_lock: bool,
@@ -87,105 +106,292 @@ pub fn load_federated_sources(
     }
 
     let lock_path = root.join(".sker.lock");
+    let existing_lock: Option<LockFile> = if lock_path.exists() {
+        let l_bytes = fs::read(&lock_path).ok();
+        l_bytes.and_then(|b| serde_yaml_ng::from_slice(&b).ok())
+    } else {
+        None
+    };
+
     let mut current_sources = Vec::new();
     let mut current_lock_sources = Vec::new();
 
     for ext in config.extends {
-        let (rel_path, kind_opt, source_id_opt, version_opt) = match ext {
-            ExtendsConfig::Path(p) => (p, None, None, None),
-            ExtendsConfig::Detailed {
-                path,
-                kind,
-                source_id,
-                version,
-            } => (path, kind, source_id, version),
-        };
+        match ext {
+            ExtendsConfig::Path(rel_path) => {
+                let src_path = if Path::new(&rel_path).is_absolute() {
+                    PathBuf::from(&rel_path)
+                } else {
+                    root.join(&rel_path)
+                };
 
-        let src_path = if Path::new(&rel_path).is_absolute() {
-            PathBuf::from(&rel_path)
-        } else {
-            root.join(&rel_path)
-        };
+                if !src_path.exists() {
+                    return Err(CompileError::SourceUnavailable {
+                        source_id: rel_path,
+                    });
+                }
 
-        if !src_path.exists() {
-            return Err(CompileError::SourceUnavailable {
-                source_id: rel_path,
-            });
-        }
+                let kind = RuleSourceKind::CentralPlaybook;
+                let version = "working-tree".to_string();
 
-        let kind = kind_opt.unwrap_or(RuleSourceKind::CentralPlaybook);
-        let version = version_opt.unwrap_or_else(|| "working-tree".into());
-
-        if src_path.is_dir() && src_path.join("sker.yaml").exists() {
-            let manifest_path = src_path.join("sker.yaml");
-            let m_bytes =
-                fs::read(&manifest_path).map_err(|_| CompileError::SourceUnavailable {
-                    source_id: manifest_path.display().to_string(),
-                })?;
-            let manifest: Playbook = yaml(&m_bytes, &manifest_path)?;
-            let source_id = source_id_opt.unwrap_or(manifest.playbook_id);
-            let mut rules = Vec::new();
-            let mut all_bytes = m_bytes;
-            for r_rel in manifest.rules {
-                let r_path = src_path.join(&r_rel);
-                let r_content = fs::read(&r_path).map_err(|_| CompileError::SourceUnavailable {
-                    source_id: r_path.display().to_string(),
-                })?;
-                let rule: RuleEntry = yaml(&r_content, &r_path)?;
-                rule.validate().map_err(|e| CompileError::InvalidEntry {
-                    rule_id: Some(rule.rule_id.clone()),
-                    detail: e.to_string(),
-                })?;
-                all_bytes.extend_from_slice(&r_content);
-                rules.push(rule);
+                if src_path.is_dir() && src_path.join("sker.yaml").exists() {
+                    let source = load_playbook(&src_path)?;
+                    let source_id = source.lock.source_id.clone();
+                    let hash = source.lock.content_hash.clone();
+                    current_sources.push(source);
+                    current_lock_sources.push(LockSource {
+                        kind,
+                        source_id,
+                        version,
+                        path: rel_path,
+                        content_hash: hash,
+                        remote: None,
+                    });
+                } else if src_path.is_file() {
+                    let content =
+                        fs::read(&src_path).map_err(|_| CompileError::SourceUnavailable {
+                            source_id: src_path.display().to_string(),
+                        })?;
+                    let hash = sha256_hex(&content);
+                    let rule: RuleEntry = yaml(&content, &src_path)?;
+                    rule.validate().map_err(|e| CompileError::InvalidEntry {
+                        rule_id: Some(rule.rule_id.clone()),
+                        detail: e.to_string(),
+                    })?;
+                    let source_id = rule.rule_id.clone();
+                    let lock = SourceLock {
+                        kind: kind.clone(),
+                        source_id: source_id.clone(),
+                        version: version.clone(),
+                        content_hash: hash.clone(),
+                    };
+                    current_sources.push(RuleSource {
+                        lock,
+                        rules: vec![rule],
+                    });
+                    current_lock_sources.push(LockSource {
+                        kind,
+                        source_id,
+                        version,
+                        path: rel_path,
+                        content_hash: hash,
+                        remote: None,
+                    });
+                } else {
+                    return Err(CompileError::SourceUnavailable {
+                        source_id: rel_path,
+                    });
+                }
             }
-            let hash = sha256_hex(&all_bytes);
-            let lock = SourceLock {
-                kind: kind.clone(),
-                source_id: source_id.clone(),
-                version: version.clone(),
-                content_hash: hash.clone(),
-            };
-            current_sources.push(RuleSource { lock, rules });
-            current_lock_sources.push(LockSource {
-                kind,
-                source_id,
-                version,
-                path: rel_path,
-                content_hash: hash,
-            });
-        } else if src_path.is_file() {
-            let content = fs::read(&src_path).map_err(|_| CompileError::SourceUnavailable {
-                source_id: src_path.display().to_string(),
-            })?;
-            let hash = sha256_hex(&content);
-            let rule: RuleEntry = yaml(&content, &src_path)?;
-            rule.validate().map_err(|e| CompileError::InvalidEntry {
-                rule_id: Some(rule.rule_id.clone()),
-                detail: e.to_string(),
-            })?;
-            let source_id = source_id_opt.unwrap_or_else(|| rule.rule_id.clone());
-            let lock = SourceLock {
-                kind: kind.clone(),
-                source_id: source_id.clone(),
-                version: version.clone(),
-                content_hash: hash.clone(),
-            };
-            current_sources.push(RuleSource {
-                lock,
-                rules: vec![rule],
-            });
-            current_lock_sources.push(LockSource {
-                kind,
-                source_id,
-                version,
-                path: rel_path,
-                content_hash: hash,
-            });
-        } else {
-            return Err(CompileError::SourceUnavailable {
-                source_id: rel_path,
-            });
+            ExtendsConfig::Detailed {
+                path: path_opt,
+                url: url_opt,
+                kind: kind_opt,
+                source_id: source_id_opt,
+                version: version_opt,
+                ref_name: ref_name_opt,
+                token_env: token_env_opt,
+                subpath: subpath_opt,
+            } => {
+                if let Some(url) = url_opt {
+                    // Remote playbook source
+                    let source_id = source_id_opt.unwrap_or_else(|| {
+                        url.rsplit('/')
+                            .next()
+                            .unwrap_or("remote-playbook")
+                            .trim_end_matches(".tar.gz")
+                            .trim_end_matches(".tgz")
+                            .to_string()
+                    });
+                    let kind = kind_opt.unwrap_or(RuleSourceKind::CentralPlaybook);
+                    let version = version_opt
+                        .or_else(|| ref_name_opt.clone())
+                        .unwrap_or_else(|| "1.0.0".into());
+
+                    let remote_ref = RemotePlaybookRef {
+                        source_id: source_id.clone(),
+                        kind: kind.clone(),
+                        url: url.clone(),
+                        ref_name: ref_name_opt.clone(),
+                        token_env: token_env_opt.clone(),
+                        version: Some(version.clone()),
+                        subpath: subpath_opt,
+                    };
+
+                    let locked_match = existing_lock
+                        .as_ref()
+                        .and_then(|lf| lf.sources.iter().find(|s| s.source_id == source_id));
+
+                    let syncer = RemoteSyncer::new();
+
+                    // If not updating lock and we have a valid locked cache, run offline
+                    if !update_lock && let Some(locked) = locked_match {
+                        let mut loaded_from_cache = false;
+                        if let Some(ref r) = locked.remote {
+                            let cached_dir = syncer.cache_root().join(&r.archive_sha256);
+                            if cached_dir.exists() {
+                                let content_hash = compute_directory_content_sha256(&cached_dir)
+                                    .map_err(|e| CompileError::BundleSerialization {
+                                        detail: e.to_string(),
+                                    })?;
+                                if content_hash != locked.content_hash {
+                                    return Err(CompileError::LockMismatch {
+                                        source_id: format!(
+                                            "'{}' cache integrity mismatch (locked {}, cached {}); run 'sker sync' to update",
+                                            source_id, locked.content_hash, content_hash
+                                        ),
+                                    });
+                                }
+                                let playbook_source = load_playbook(&cached_dir)?;
+                                current_sources.push(playbook_source);
+                                current_lock_sources.push(locked.clone());
+                                loaded_from_cache = true;
+                            }
+                        }
+
+                        if !loaded_from_cache {
+                            // Offline without cached archive -> fail closed
+                            use sker_schema::RemotePlaybookSync;
+                            let sync_report =
+                                syncer.sync(&remote_ref).map_err(|_| CompileError::SourceUnavailable {
+                                    source_id: format!(
+                                        "remote source '{source_id}' is not in cache and network is offline"
+                                    ),
+                                })?;
+
+                            if sync_report.content_sha256 != locked.content_hash {
+                                return Err(CompileError::LockMismatch {
+                                    source_id: format!(
+                                        "'{}' hash mismatch (locked {}, remote {}); run 'sker sync' to update",
+                                        source_id, locked.content_hash, sync_report.content_sha256
+                                    ),
+                                });
+                            }
+
+                            let playbook_source = load_playbook(&sync_report.cached_path)?;
+                            current_sources.push(playbook_source);
+                            current_lock_sources.push(locked.clone());
+                        }
+                    } else {
+                        // Explicit sync / update_lock mode
+                        use sker_schema::RemotePlaybookSync;
+                        let sync_report = syncer.sync(&remote_ref).map_err(|e| {
+                            CompileError::SourceUnavailable {
+                                source_id: format!("{source_id}: {e}"),
+                            }
+                        })?;
+
+                        let playbook_source = load_playbook(&sync_report.cached_path)?;
+                        let lock_source = LockSource {
+                            kind,
+                            source_id: source_id.clone(),
+                            version,
+                            path: format!("remote://{source_id}"),
+                            content_hash: sync_report.content_sha256.clone(),
+                            remote: Some(RemoteLock {
+                                url,
+                                ref_name: ref_name_opt,
+                                archive_sha256: sync_report.archive_sha256,
+                                content_sha256: sync_report.content_sha256,
+                            }),
+                        };
+                        current_sources.push(playbook_source);
+                        current_lock_sources.push(lock_source);
+                    }
+                } else if let Some(rel_path) = path_opt {
+                    let src_path = if Path::new(&rel_path).is_absolute() {
+                        PathBuf::from(&rel_path)
+                    } else {
+                        root.join(&rel_path)
+                    };
+
+                    if !src_path.exists() {
+                        return Err(CompileError::SourceUnavailable {
+                            source_id: rel_path,
+                        });
+                    }
+
+                    let kind = kind_opt.unwrap_or(RuleSourceKind::CentralPlaybook);
+                    let version = version_opt.unwrap_or_else(|| "working-tree".into());
+
+                    if src_path.is_dir() && src_path.join("sker.yaml").exists() {
+                        let manifest_path = src_path.join("sker.yaml");
+                        let m_bytes = fs::read(&manifest_path).map_err(|_| {
+                            CompileError::SourceUnavailable {
+                                source_id: manifest_path.display().to_string(),
+                            }
+                        })?;
+                        let manifest: Playbook = yaml(&m_bytes, &manifest_path)?;
+                        let source_id = source_id_opt.unwrap_or(manifest.playbook_id);
+                        let mut rules = Vec::new();
+                        let mut all_bytes = m_bytes;
+                        for r_rel in manifest.rules {
+                            let r_path = src_path.join(&r_rel);
+                            let r_content =
+                                fs::read(&r_path).map_err(|_| CompileError::SourceUnavailable {
+                                    source_id: r_path.display().to_string(),
+                                })?;
+                            let rule: RuleEntry = yaml(&r_content, &r_path)?;
+                            rule.validate().map_err(|e| CompileError::InvalidEntry {
+                                rule_id: Some(rule.rule_id.clone()),
+                                detail: e.to_string(),
+                            })?;
+                            all_bytes.extend_from_slice(&r_content);
+                            rules.push(rule);
+                        }
+                        let hash = sha256_hex(&all_bytes);
+                        let lock = SourceLock {
+                            kind: kind.clone(),
+                            source_id: source_id.clone(),
+                            version: version.clone(),
+                            content_hash: hash.clone(),
+                        };
+                        current_sources.push(RuleSource { lock, rules });
+                        current_lock_sources.push(LockSource {
+                            kind,
+                            source_id,
+                            version,
+                            path: rel_path,
+                            content_hash: hash,
+                            remote: None,
+                        });
+                    } else if src_path.is_file() {
+                        let content =
+                            fs::read(&src_path).map_err(|_| CompileError::SourceUnavailable {
+                                source_id: src_path.display().to_string(),
+                            })?;
+                        let hash = sha256_hex(&content);
+                        let rule: RuleEntry = yaml(&content, &src_path)?;
+                        rule.validate().map_err(|e| CompileError::InvalidEntry {
+                            rule_id: Some(rule.rule_id.clone()),
+                            detail: e.to_string(),
+                        })?;
+                        let source_id = source_id_opt.unwrap_or_else(|| rule.rule_id.clone());
+                        let lock = SourceLock {
+                            kind: kind.clone(),
+                            source_id: source_id.clone(),
+                            version: version.clone(),
+                            content_hash: hash.clone(),
+                        };
+                        current_sources.push(RuleSource {
+                            lock,
+                            rules: vec![rule],
+                        });
+                        current_lock_sources.push(LockSource {
+                            kind,
+                            source_id,
+                            version,
+                            path: rel_path,
+                            content_hash: hash,
+                            remote: None,
+                        });
+                    } else {
+                        return Err(CompileError::SourceUnavailable {
+                            source_id: rel_path,
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -301,12 +507,49 @@ pub fn load_sources(
     lock.sources
         .into_iter()
         .map(|source| {
-            let path = root.join(&source.path);
-            if !path.starts_with(root) {
+            let path = if source.path.starts_with("remote://") || source.remote.is_some() {
+                if let Some(ref r) = source.remote {
+                    default_cache_dir().join(&r.archive_sha256)
+                } else {
+                    return Err(CompileError::SourceUnavailable {
+                        source_id: source.source_id,
+                    });
+                }
+            } else {
+                root.join(&source.path)
+            };
+
+            if !path.starts_with(root)
+                && !source.path.starts_with("remote://")
+                && source.remote.is_none()
+            {
                 return Err(CompileError::SourceUnavailable {
                     source_id: source.source_id,
                 });
             }
+
+            if path.is_dir() && path.join("sker.yaml").exists() {
+                let playbook_source = load_playbook(&path)?;
+                if playbook_source.lock.content_hash != source.content_hash
+                    && compute_directory_content_sha256(&path)
+                        .map(|h| h != source.content_hash)
+                        .unwrap_or(true)
+                {
+                    return Err(CompileError::LockMismatch {
+                        source_id: source.source_id,
+                    });
+                }
+                return Ok(RuleSource {
+                    lock: SourceLock {
+                        kind: source.kind,
+                        source_id: source.source_id,
+                        version: source.version,
+                        content_hash: source.content_hash,
+                    },
+                    rules: playbook_source.rules,
+                });
+            }
+
             let content = fs::read(&path).map_err(|_| CompileError::SourceUnavailable {
                 source_id: source.source_id.clone(),
             })?;
@@ -338,4 +581,34 @@ pub fn load_sources(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sources_sha256_hex() {
+        let data = b"sker rules validation";
+        let hash = sha256_hex(data);
+        assert_eq!(hash.len(), 64);
+        assert_eq!(sha256_hex(data), hash);
+    }
+
+    #[test]
+    fn test_sources_empty_extends() {
+        let unique_id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!("sker_sources_test_{unique_id}"));
+        fs::create_dir_all(&temp).unwrap();
+        fs::write(temp.join(".sker.yaml"), "extends: []\n").unwrap();
+
+        let (sources, ok) = load_federated_sources(&temp, false).unwrap();
+        assert!(!ok);
+        assert!(sources.is_empty());
+
+        let _ = fs::remove_dir_all(&temp);
+    }
 }

@@ -1,0 +1,38 @@
+schema_version: sker.entry/v1
+rule_id: dockerfile.non-root-user
+version: 1.0.0
+title: Avoid running containers as the root user
+domain: security.container
+description: Containers must specify a non-root USER to prevent privilege escalation.
+rationale: Running as root inside a container significantly increases the risk of container breakout and host compromise.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/Dockerfile*"
+    - "**/*.dockerfile"
+signals:
+  - signal_id: dockerfile-user-root
+    languages: [dockerfile]
+    description: Explicit USER root directive in Dockerfile
+    pattern: "USER root"
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: user-root-positive
+    polarity: positive
+    path: presets/preset-dockerfile/fixtures/user_root_pos.dockerfile
+    expected: trigger
+  - fixture_id: user-root-negative
+    polarity: negative
+    path: presets/preset-dockerfile/fixtures/user_root_neg.dockerfile
+    expected: no_trigger
+compliant_alternatives:
+  - "Create a dedicated service user and declare USER appuser:appgroup"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["root user", "container privilege", "non-root"]
+  keywords: ["dockerfile", "user", "root", "security"]
+tags: ["dockerfile", "deterministic", "security"]
