@@ -1,0 +1,38 @@
+schema_version: sker.entry/v1
+rule_id: hcl.security-group-open-world
+version: 1.0.0
+title: Disallow security group ingress rules open to 0.0.0.0/0
+domain: security.network
+description: Ingress security group rules must not permit unrestricted traffic from 0.0.0.0/0.
+rationale: Opening inbound firewall rules to the entire internet exposes internal resources to automated attacks.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.tf"
+    - "**/*.hcl"
+signals:
+  - signal_id: hcl-sg-open-world
+    languages: [hcl]
+    description: Security group rule open to 0.0.0.0/0 detected
+    pattern: 'cidr_blocks = ["0.0.0.0/0"]'
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: sg-open-positive
+    polarity: positive
+    path: presets/preset-hcl/fixtures/sg_open_pos.tf
+    expected: trigger
+  - fixture_id: sg-open-negative
+    polarity: negative
+    path: presets/preset-hcl/fixtures/sg_open_neg.tf
+    expected: no_trigger
+compliant_alternatives:
+  - "Restrict cidr_blocks to specific VPC subnets or VPN CIDRs"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["security group open", "0.0.0.0/0", "open ingress"]
+  keywords: ["hcl", "terraform", "security-group", "firewall"]
+tags: ["hcl", "terraform", "deterministic", "security"]

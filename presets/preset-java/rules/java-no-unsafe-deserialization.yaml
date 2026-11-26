@@ -1,0 +1,37 @@
+schema_version: sker.entry/v1
+rule_id: java.no-unsafe-deserialization
+version: 1.0.0
+title: Avoid unsafe Java ObjectInputStream deserialization
+domain: security.code-execution
+description: Direct invocation of ObjectInputStream.readObject() enables remote code execution vulnerabilities.
+rationale: Deserializing untrusted object streams with readObject() allows attackers to instantiate gadget chains.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.java"
+signals:
+  - signal_id: java-read-object
+    languages: [java]
+    description: Dangerous readObject invocation on ObjectInputStream
+    pattern: "$IN.readObject()"
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: deserialization-positive
+    polarity: positive
+    path: presets/preset-java/fixtures/deserialization_pos.java
+    expected: trigger
+  - fixture_id: deserialization-negative
+    polarity: negative
+    path: presets/preset-java/fixtures/deserialization_neg.java
+    expected: no_trigger
+compliant_alternatives:
+  - "Use safe data serialization formats like JSON, Protocol Buffers, or valid ObjectInputFilter"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["java deserialization", "readObject", "objectinputstream", "gadget chain"]
+  keywords: ["java", "deserialization", "security", "rce"]
+tags: ["java", "deterministic", "security"]

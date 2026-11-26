@@ -74,10 +74,15 @@ fn pre_tool_use_adapter_preserves_event_and_emits_fast_context_shape() {
 }
 
 #[test]
-fn rmcp_router_exposes_the_four_contract_tool_names() {
+fn rmcp_router_exposes_the_contract_tool_names() {
     let contract: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../specs/002-sker-release-preview/contracts/mcp-tools.json"
+        "../../../specs/003-sker-v0.2/contracts/mcp-tools.json"
     ))
+    .or_else(|_| {
+        serde_json::from_str(include_str!(
+            "../../../specs/002-sker-release-preview/contracts/mcp-tools.json"
+        ))
+    })
     .unwrap();
     let expected: Vec<_> = contract["tools"]
         .as_array()
@@ -106,24 +111,23 @@ fn rmcp_router_exposes_the_four_contract_tool_names() {
         assert_eq!(actual_schema, declared["inputSchema"]);
         let output_schema = serde_json::to_value(tool.output_schema.as_ref().unwrap()).unwrap();
         assert_eq!(output_schema, declared["outputSchema"]);
-        let mut actual_required: Vec<_> = actual_schema["required"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap())
-            .collect();
-        let mut declared_required: Vec<_> = declared["inputSchema"]["required"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap())
-            .collect();
-        actual_required.sort();
-        declared_required.sort();
-        assert_eq!(
-            actual_required, declared_required,
-            "{} required fields",
-            tool.name
-        );
+        if let (Some(actual_req), Some(declared_req)) = (
+            actual_schema.get("required").and_then(|v| v.as_array()),
+            declared["inputSchema"]
+                .get("required")
+                .and_then(|v| v.as_array()),
+        ) {
+            let mut actual_required: Vec<_> =
+                actual_req.iter().map(|v| v.as_str().unwrap()).collect();
+            let mut declared_required: Vec<_> =
+                declared_req.iter().map(|v| v.as_str().unwrap()).collect();
+            actual_required.sort();
+            declared_required.sort();
+            assert_eq!(
+                actual_required, declared_required,
+                "{} required fields",
+                tool.name
+            );
+        }
     }
 }

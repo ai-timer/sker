@@ -1,0 +1,38 @@
+schema_version: sker.entry/v1
+rule_id: hcl.s3-no-public-read-write
+version: 1.0.0
+title: Disallow public-read and public-read-write on S3 bucket ACLs
+domain: security.storage
+description: S3 buckets must not be configured with public-read or public-read-write access controls.
+rationale: Public S3 buckets expose sensitive business data and objects to unauthorized access.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.tf"
+    - "**/*.hcl"
+signals:
+  - signal_id: hcl-s3-public-acl
+    languages: [hcl]
+    description: Public ACL configured on S3 bucket
+    pattern: 'acl = "public-read"'
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: s3-public-positive
+    polarity: positive
+    path: presets/preset-hcl/fixtures/s3_public_pos.tf
+    expected: trigger
+  - fixture_id: s3-public-negative
+    polarity: negative
+    path: presets/preset-hcl/fixtures/s3_public_neg.tf
+    expected: no_trigger
+compliant_alternatives:
+  - "Configure acl = \"private\" and enforce public access blocks"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["s3 public bucket", "public-read", "storage bucket leak"]
+  keywords: ["hcl", "terraform", "s3", "storage", "acl"]
+tags: ["hcl", "terraform", "deterministic", "security"]

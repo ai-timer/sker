@@ -1,0 +1,104 @@
+pub mod runner;
+
+use sker_schema::{MicroCheckRequest, MicroCheckResult, MicroChecker, RuleBundle};
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FastMicroChecker;
+
+impl MicroChecker for FastMicroChecker {
+    fn check_file(&self, bundle: &RuleBundle, request: &MicroCheckRequest) -> MicroCheckResult {
+        runner::run_microcheck(bundle, request, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sker_schema::{
+        EntryScope, Lifecycle, LifecycleKind, MicroCheckVerdict, RuleEntry, RuleSeverity,
+        RuleSignal, RuleTrack,
+    };
+
+    #[test]
+    fn test_microcheck_intercepts_deterministic_block() {
+        let checker = FastMicroChecker;
+        let rule = RuleEntry {
+            schema_version: "sker.entry/v1".into(),
+            rule_id: "sql.no-drop".into(),
+            version: "1.0.0".into(),
+            title: "Forbid DROP TABLE".into(),
+            domain: "sql.safety".into(),
+            description: "DROP TABLE is forbidden".into(),
+            rationale: None,
+            severity: RuleSeverity::Block,
+            track: RuleTrack::Deterministic,
+            scope: EntryScope {
+                include_paths: vec!["**/*.sql".into()],
+                exclude_paths: vec![],
+            },
+            signals: vec![RuleSignal {
+                signal_id: "drop".into(),
+                languages: vec![sker_schema::Language::Sql],
+                description: "drop statement".into(),
+                pattern: "DROP TABLE".into(),
+                detector: None,
+                ast_rule: None,
+                engine: Some(sker_schema::ParserEngine::Sqlparser),
+            }],
+            detector: None,
+            ast_rule: None,
+            detector_content: None,
+            exemptions: vec![],
+            overrides: vec![],
+            fixtures: vec![],
+            compliant_alternatives: Some(vec!["Use soft delete or migration scripts".into()]),
+            lifecycle: Lifecycle {
+                kind: LifecycleKind::Ordinary,
+                cooldown_hours: Some(24),
+                hotfix_expires_at: None,
+                review_by: None,
+            },
+            consult: sker_schema::ConsultMetadata {
+                synonyms: vec![],
+                keywords: vec![],
+            },
+            tags: vec![],
+        };
+
+        let bundle = RuleBundle {
+            schema_version: "sker.bundle/v1".into(),
+            bundle_id: "test".into(),
+            bundle_sha256: "0".repeat(64),
+            sources: vec![],
+            rules: vec![rule],
+            metadata: sker_schema::BundleMetadata {
+                created_at: "2026-11-24T20:00:00Z".into(),
+                compiler_version: "0.2.0".into(),
+            },
+        };
+
+        let req = MicroCheckRequest {
+            tool_name: "write_file".into(),
+            file_path: "migrations/001.sql".into(),
+            content: Some("DROP TABLE users;".into()),
+        };
+
+        let res = checker.check_file(&bundle, &req);
+        assert_eq!(res.verdict, MicroCheckVerdict::Intercept);
+        assert_eq!(res.rule_ids, vec!["sql.no-drop"]);
+        assert_eq!(
+            res.alternatives,
+            vec!["Use soft delete or migration scripts"]
+        );
+
+        // Safe query passes
+        let safe_req = MicroCheckRequest {
+            tool_name: "write_file".into(),
+            file_path: "migrations/001.sql".into(),
+            content: Some("SELECT id FROM users LIMIT 10;".into()),
+        };
+        let safe_res = checker.check_file(&bundle, &safe_req);
+        assert_eq!(safe_res.verdict, MicroCheckVerdict::Pass);
+        assert!(safe_res.rule_ids.is_empty());
+    }
+}

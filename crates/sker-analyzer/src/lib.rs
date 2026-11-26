@@ -1,15 +1,20 @@
 //! Incremental, offline analysis of repository changes.
 
 mod baseline;
+pub mod capture;
 mod credential_verify;
 mod diff;
+pub mod lang;
+pub mod microcheck;
 mod replay;
 mod rules;
 mod sarif;
 mod signals;
 
 use sker_schema::{
-    AnalysisError, AnalysisRequest, CheckReport, CheckStatus, DiffAnalyzer, RuleBundle,
+    AnalysisError, AnalysisRequest, CaptureEngine, CaptureError, CaptureInput, CaptureReport,
+    CheckReport, CheckStatus, DiffAnalyzer, MicroCheckRequest, MicroCheckResult, MicroChecker,
+    RuleBundle,
 };
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -45,8 +50,34 @@ impl DiffAnalyzer for Analyzer {
     }
 }
 
+impl CaptureEngine for Analyzer {
+    fn capture(
+        &self,
+        bundle: &RuleBundle,
+        input: &CaptureInput,
+    ) -> Result<CaptureReport, CaptureError> {
+        capture::RuleCapturer.capture(bundle, input)
+    }
+
+    fn capture_preview(
+        &self,
+        bundle: &RuleBundle,
+        input: &CaptureInput,
+    ) -> Result<CaptureReport, CaptureError> {
+        capture::RuleCapturer.capture_preview(bundle, input)
+    }
+}
+
+impl MicroChecker for Analyzer {
+    fn check_file(&self, bundle: &RuleBundle, request: &MicroCheckRequest) -> MicroCheckResult {
+        microcheck::FastMicroChecker.check_file(bundle, request)
+    }
+}
+
+pub use capture::RuleCapturer;
 pub use credential_verify::{CredentialError, verify_credential, verify_credential_with_context};
 pub use diff::{DiffResult, compute_diff, extract_diff, is_sker_internal_path};
+pub use microcheck::FastMicroChecker;
 pub use replay::{ReplayCommit, replay};
 pub use rules::generate_baseline;
 pub use sarif::{SARIF_VERSION, sarif_document};

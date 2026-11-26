@@ -1,4 +1,5 @@
 use crate::metrics::Window;
+use crate::metrics::human_sampling::SampleConfusionCounts;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -98,14 +99,105 @@ pub async fn rule_health(
             sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>,
             String,
             String,
+            Option<i32>,
+            Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
+            Option<i32>,
+            Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
         ),
     >(include_str!("../queries/rule_health.sql"))
     .bind(days)
     .fetch_all(pool)
     .await?;
-    let notices:Vec<Value>=rows.into_iter().filter(|r|statuses.as_ref().is_none_or(|s|s.contains(&r.1))).map(|r|json!({"rule_id":r.0,"status":r.1,"sample_count":r.2,"noise_rate":r.3,"last_hit_at":r.4.map(|d|d.to_rfc3339()),"expires_at":r.5.map(|d|d.to_rfc3339()),"first_detected_at":r.6.to_rfc3339(),"message":r.7,"action":r.8})).collect();
+    let notices: Vec<Value> = rows
+        .into_iter()
+        .filter(|r| statuses.as_ref().is_none_or(|s| s.contains(&r.1)))
+        .map(|r| {
+            let mut obj = json!({
+                "rule_id": r.0,
+                "status": r.1,
+                "sample_count": r.2,
+                "noise_rate": r.3,
+                "last_hit_at": r.4.map(|d| d.to_rfc3339()),
+                "expires_at": r.5.map(|d| d.to_rfc3339()),
+                "first_detected_at": r.6.to_rfc3339(),
+                "message": r.7,
+                "action": r.8,
+            });
+            if let Some(c) = r.9 {
+                obj["consecutive_noisy_windows"] = json!(c);
+            }
+            if let Some(rev) = r.10 {
+                obj["review_by"] = json!(rev.to_rfc3339());
+            }
+            if let Some(days_hit) = r.11 {
+                obj["days_since_last_hit"] = json!(days_hit);
+            }
+            if let Some(act) = r.12 {
+                obj["activated_at"] = json!(act.to_rfc3339());
+            }
+            obj
+        })
+        .collect();
     let to = sqlx::types::chrono::Utc::now();
     Ok(
         json!({"window":{"from":(to-std::time::Duration::from_secs(days as u64*86400)).to_rfc3339(),"to":to.to_rfc3339(),"label":format!("{days}d")},"generated_at":to.to_rfc3339(),"notices":notices}),
     )
+}
+
+pub async fn human_sampling_metrics(
+    pool: &PgPool,
+    w: Window,
+    rule_id: Option<&str>,
+) -> Result<Value, sqlx::Error> {
+    let row = sqlx::query_scalar::<_, Value>(include_str!("../queries/human_sampling_metrics.sql"))
+        .bind(w.from)
+        .bind(w.to)
+        .bind(rule_id)
+        .fetch_one(pool)
+        .await?;
+
+    let comply_agree = row["comply_agree"].as_u64().unwrap_or(0);
+    let comply_false_comply = row["comply_false_comply"].as_u64().unwrap_or(0);
+    let not_trig_false_comply = row["not_trig_false_comply"].as_u64().unwrap_or(0);
+    let not_trig_agree = row["not_trig_agree"].as_u64().unwrap_or(0);
+
+    let counts = SampleConfusionCounts {
+        comply_agree,
+        comply_false_comply,
+        not_trig_false_comply,
+        not_trig_agree,
+    };
+
+    let sample_count = counts.total();
+    let agreement_count = counts.agree_count();
+    let false_comply_count = counts.false_comply_count();
+    let mismatch_rate = counts.mismatch_rate();
+    let cohens_kappa = counts.cohens_kappa();
+
+    let freshness = match row["last_reviewed_at"]
+        .as_str()
+        .and_then(|s| sqlx::types::chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| t.with_timezone(&sqlx::types::chrono::Utc))
+    {
+        None => "unavailable",
+        Some(t) if (sqlx::types::chrono::Utc::now() - t).num_hours() <= 1 => "fresh",
+        Some(t) if (sqlx::types::chrono::Utc::now() - t).num_hours() <= 24 => "delayed",
+        Some(_) => "stale",
+    };
+
+    let to = sqlx::types::chrono::Utc::now();
+    Ok(json!({
+        "window": {
+            "from": w.from.to_rfc3339(),
+            "to": w.to.to_rfc3339(),
+            "label": w.label
+        },
+        "generated_at": to.to_rfc3339(),
+        "mismatch_rate": mismatch_rate,
+        "cohens_kappa": cohens_kappa,
+        "sample_count": sample_count,
+        "agreement_count": agreement_count,
+        "false_comply_count": false_comply_count,
+        "freshness": freshness
+    }))
 }

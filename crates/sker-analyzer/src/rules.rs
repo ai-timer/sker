@@ -49,30 +49,53 @@ pub(crate) fn analyze(
             now: &request.now,
         };
         let ext = file.path.rsplit('.').next().unwrap_or("");
-        let found = match ext {
-            "go" => check_lang(Go, &src, &ctx, &mut findings_with_anchor, &mut warnings),
-            "py" => check_lang(Python, &src, &ctx, &mut findings_with_anchor, &mut warnings),
-            "ts" | "tsx" | "js" | "jsx" => {
-                check_lang(Tsx, &src, &ctx, &mut findings_with_anchor, &mut warnings)
-            }
-            "yaml" | "yml" => {
-                check_lang(Yaml, &src, &ctx, &mut findings_with_anchor, &mut warnings)
-            }
-            "rs" => check_lang(Rust, &src, &ctx, &mut findings_with_anchor, &mut warnings),
-            // No AST parser for this extension: only report unsupported when an
-            // active deterministic rule actually scopes the file (and no
-            // exemption covers it). Unscoped files (LICENSE, Dockerfile, ...)
-            // must never make the analysis incomplete.
-            _ => {
-                let scoped = bundle.rules.iter().any(|r| {
-                    r.track == RuleTrack::Deterministic
-                        && path_matches(&r.scope.include_paths, &r.scope.exclude_paths, &file.path)
-                        && !r
-                            .exemptions
-                            .iter()
-                            .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
-                });
-                !scoped
+        let found = if is_dockerfile(&file.path) {
+            check_dockerfile_file(&src, &ctx, &mut findings_with_anchor, &mut warnings)
+        } else {
+            match ext {
+                "go" => check_lang(Go, &src, &ctx, &mut findings_with_anchor, &mut warnings),
+                "py" => check_lang(Python, &src, &ctx, &mut findings_with_anchor, &mut warnings),
+                "ts" | "tsx" | "js" | "jsx" => {
+                    check_lang(Tsx, &src, &ctx, &mut findings_with_anchor, &mut warnings)
+                }
+                "yaml" | "yml" => {
+                    check_lang(Yaml, &src, &ctx, &mut findings_with_anchor, &mut warnings)
+                }
+                "rs" => check_lang(Rust, &src, &ctx, &mut findings_with_anchor, &mut warnings),
+                "tf" | "hcl" => check_lang(
+                    ast_grep_language::Hcl,
+                    &src,
+                    &ctx,
+                    &mut findings_with_anchor,
+                    &mut warnings,
+                ),
+                "java" => check_lang(
+                    ast_grep_language::Java,
+                    &src,
+                    &ctx,
+                    &mut findings_with_anchor,
+                    &mut warnings,
+                ),
+                "sql" => check_sql_file(&src, &ctx, &mut findings_with_anchor, &mut warnings),
+                // No AST parser for this extension: only report unsupported when an
+                // active deterministic rule actually scopes the file (and no
+                // exemption covers it). Unscoped files (LICENSE, ...)
+                // must never make the analysis incomplete.
+                _ => {
+                    let scoped = bundle.rules.iter().any(|r| {
+                        r.track == RuleTrack::Deterministic
+                            && path_matches(
+                                &r.scope.include_paths,
+                                &r.scope.exclude_paths,
+                                &file.path,
+                            )
+                            && !r
+                                .exemptions
+                                .iter()
+                                .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
+                    });
+                    !scoped
+                }
             }
         };
         if !found {
@@ -144,17 +167,38 @@ pub fn generate_baseline(
     for file in &request.diff {
         let src = String::from_utf8_lossy(&file.new_blob);
         let ext = file.path.rsplit('.').next().unwrap_or("");
-        match ext {
-            "go" => collect_baseline_lang(Go, &src, file, bundle, &request.now, &mut items),
-            "py" => collect_baseline_lang(Python, &src, file, bundle, &request.now, &mut items),
-            "ts" | "tsx" | "js" | "jsx" => {
-                collect_baseline_lang(Tsx, &src, file, bundle, &request.now, &mut items)
+        if is_dockerfile(&file.path) {
+            collect_baseline_dockerfile(&src, file, bundle, &request.now, &mut items);
+        } else {
+            match ext {
+                "go" => collect_baseline_lang(Go, &src, file, bundle, &request.now, &mut items),
+                "py" => collect_baseline_lang(Python, &src, file, bundle, &request.now, &mut items),
+                "ts" | "tsx" | "js" | "jsx" => {
+                    collect_baseline_lang(Tsx, &src, file, bundle, &request.now, &mut items)
+                }
+                "yaml" | "yml" => {
+                    collect_baseline_lang(Yaml, &src, file, bundle, &request.now, &mut items)
+                }
+                "rs" => collect_baseline_lang(Rust, &src, file, bundle, &request.now, &mut items),
+                "tf" | "hcl" => collect_baseline_lang(
+                    ast_grep_language::Hcl,
+                    &src,
+                    file,
+                    bundle,
+                    &request.now,
+                    &mut items,
+                ),
+                "java" => collect_baseline_lang(
+                    ast_grep_language::Java,
+                    &src,
+                    file,
+                    bundle,
+                    &request.now,
+                    &mut items,
+                ),
+                "sql" => collect_baseline_sql(&src, file, bundle, &request.now, &mut items),
+                _ => {}
             }
-            "yaml" | "yml" => {
-                collect_baseline_lang(Yaml, &src, file, bundle, &request.now, &mut items)
-            }
-            "rs" => collect_baseline_lang(Rust, &src, file, bundle, &request.now, &mut items),
-            _ => {}
         }
     }
     items.sort_by(|a, b| a.identity().cmp(&b.identity()));
@@ -295,6 +339,8 @@ where
                                 "yaml" | "yml"
                             )
                             | (sker_schema::Language::Rust, "rs")
+                            | (sker_schema::Language::Hcl, "tf" | "hcl")
+                            | (sker_schema::Language::Java, "java")
                     )
             }) {
                 continue;
@@ -425,6 +471,8 @@ fn collect_baseline_lang<L>(
                                 "yaml" | "yml"
                             )
                             | (sker_schema::Language::Rust, "rs")
+                            | (sker_schema::Language::Hcl, "tf" | "hcl")
+                            | (sker_schema::Language::Java, "java")
                     )
             }) {
                 continue;
@@ -501,4 +549,295 @@ pub(crate) fn glob(p: &str, path: &str) -> bool {
 }
 pub(crate) fn path_matches(include: &[String], exclude: &[String], path: &str) -> bool {
     include.iter().any(|p| glob(p, path)) && !exclude.iter().any(|p| glob(p, path))
+}
+
+pub fn is_dockerfile(path: &str) -> bool {
+    let filename = path.rsplit('/').next().unwrap_or(path);
+    filename.eq_ignore_ascii_case("Dockerfile")
+        || filename.starts_with("Dockerfile.")
+        || path.ends_with(".dockerfile")
+}
+
+fn check_sql_file(
+    src: &str,
+    ctx: &CheckFileContext<'_>,
+    out: &mut Vec<(CheckFinding, MatchAnchor)>,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let file = ctx.file;
+    let lines = ctx.lines;
+    let bundle = ctx.bundle;
+    let now = ctx.now;
+    for rule in bundle.rules.iter().filter(|r| {
+        r.track == RuleTrack::Deterministic
+            && path_matches(&r.scope.include_paths, &r.scope.exclude_paths, &file.path)
+            && !r
+                .exemptions
+                .iter()
+                .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
+    }) {
+        let is_expired_hotfix = rule.lifecycle.kind == sker_schema::LifecycleKind::IncidentHotfix
+            && rule
+                .lifecycle
+                .hotfix_expires_at
+                .as_deref()
+                .is_some_and(|exp| exp < now);
+        if is_expired_hotfix && let Some(ref exp) = rule.lifecycle.hotfix_expires_at {
+            let msg = format!(
+                "Rule '{}' incident hotfix expired at {}; BLOCK disposition suppressed",
+                rule.rule_id, exp
+            );
+            if !warnings.contains(&msg) {
+                warnings.push(msg);
+            }
+        }
+
+        let pattern = rule
+            .signals
+            .iter()
+            .map(|s| s.pattern.as_str())
+            .find(|p| !p.is_empty())
+            .unwrap_or("");
+        let det_yaml = rule.detector_content.as_deref().or_else(|| {
+            let det = rule.detector.as_deref().or(rule.ast_rule.as_deref())?;
+            if det.contains('\n')
+                || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
+            {
+                Some(det)
+            } else {
+                None
+            }
+        });
+
+        let violations = crate::lang::sql::check_sql_rules(src, pattern, det_yaml);
+        for v in violations {
+            if !lines.iter().any(|l| *l >= v.start_line && *l <= v.end_line) {
+                continue;
+            }
+            let norm = v.statement.split_whitespace().collect::<Vec<_>>().join(" ");
+            let hash = blake3::hash(norm.as_bytes()).to_hex().to_string();
+            let disposition = if rule.severity == RuleSeverity::Block && !is_expired_hotfix {
+                FindingDisposition::Blocked
+            } else {
+                FindingDisposition::Warning
+            };
+
+            out.push((
+                CheckFinding {
+                    rule_id: rule.rule_id.clone(),
+                    path: file.path.clone(),
+                    start_line: v.start_line,
+                    end_line: v.end_line,
+                    track: rule.track,
+                    severity: rule.severity,
+                    disposition,
+                    message: format!("{}: {}", rule.title, v.message),
+                    alternatives: rule.compliant_alternatives.clone().unwrap_or_default(),
+                    baseline_anchor: None,
+                },
+                MatchAnchor {
+                    syntax_anchor: Some("sql_statement".into()),
+                    symbol: None,
+                    norm,
+                    hash,
+                },
+            ));
+        }
+    }
+    true
+}
+
+fn check_dockerfile_file(
+    src: &str,
+    ctx: &CheckFileContext<'_>,
+    out: &mut Vec<(CheckFinding, MatchAnchor)>,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let file = ctx.file;
+    let lines = ctx.lines;
+    let bundle = ctx.bundle;
+    let now = ctx.now;
+    for rule in bundle.rules.iter().filter(|r| {
+        r.track == RuleTrack::Deterministic
+            && path_matches(&r.scope.include_paths, &r.scope.exclude_paths, &file.path)
+            && !r
+                .exemptions
+                .iter()
+                .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
+    }) {
+        let is_expired_hotfix = rule.lifecycle.kind == sker_schema::LifecycleKind::IncidentHotfix
+            && rule
+                .lifecycle
+                .hotfix_expires_at
+                .as_deref()
+                .is_some_and(|exp| exp < now);
+        if is_expired_hotfix && let Some(ref exp) = rule.lifecycle.hotfix_expires_at {
+            let msg = format!(
+                "Rule '{}' incident hotfix expired at {}; BLOCK disposition suppressed",
+                rule.rule_id, exp
+            );
+            if !warnings.contains(&msg) {
+                warnings.push(msg);
+            }
+        }
+
+        let pattern = rule
+            .signals
+            .iter()
+            .map(|s| s.pattern.as_str())
+            .find(|p| !p.is_empty())
+            .unwrap_or("");
+        let det_yaml = rule.detector_content.as_deref().or_else(|| {
+            let det = rule.detector.as_deref().or(rule.ast_rule.as_deref())?;
+            if det.contains('\n')
+                || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
+            {
+                Some(det)
+            } else {
+                None
+            }
+        });
+
+        let violations = crate::lang::dockerfile::check_dockerfile_rules(src, pattern, det_yaml);
+        for v in violations {
+            if !lines.iter().any(|l| *l >= v.start_line && *l <= v.end_line) {
+                continue;
+            }
+            let norm = v
+                .instruction
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let hash = blake3::hash(norm.as_bytes()).to_hex().to_string();
+            let disposition = if rule.severity == RuleSeverity::Block && !is_expired_hotfix {
+                FindingDisposition::Blocked
+            } else {
+                FindingDisposition::Warning
+            };
+
+            out.push((
+                CheckFinding {
+                    rule_id: rule.rule_id.clone(),
+                    path: file.path.clone(),
+                    start_line: v.start_line,
+                    end_line: v.end_line,
+                    track: rule.track,
+                    severity: rule.severity,
+                    disposition,
+                    message: format!("{}: {}", rule.title, v.message),
+                    alternatives: rule.compliant_alternatives.clone().unwrap_or_default(),
+                    baseline_anchor: None,
+                },
+                MatchAnchor {
+                    syntax_anchor: Some("dockerfile_instruction".into()),
+                    symbol: None,
+                    norm,
+                    hash,
+                },
+            ));
+        }
+    }
+    true
+}
+
+fn collect_baseline_sql(
+    src: &str,
+    file: &sker_schema::DiffEntry,
+    bundle: &RuleBundle,
+    now: &str,
+    out: &mut Vec<BaselineItem>,
+) {
+    for rule in bundle.rules.iter().filter(|r| {
+        r.track == RuleTrack::Deterministic
+            && path_matches(&r.scope.include_paths, &r.scope.exclude_paths, &file.path)
+            && !r
+                .exemptions
+                .iter()
+                .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
+    }) {
+        let pattern = rule
+            .signals
+            .iter()
+            .map(|s| s.pattern.as_str())
+            .find(|p| !p.is_empty())
+            .unwrap_or("");
+        let det_yaml = rule.detector_content.as_deref().or_else(|| {
+            let det = rule.detector.as_deref().or(rule.ast_rule.as_deref())?;
+            if det.contains('\n')
+                || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
+            {
+                Some(det)
+            } else {
+                None
+            }
+        });
+        let violations = crate::lang::sql::check_sql_rules(src, pattern, det_yaml);
+        for v in violations {
+            let norm = v.statement.split_whitespace().collect::<Vec<_>>().join(" ");
+            let hash = blake3::hash(norm.as_bytes()).to_hex().to_string();
+            out.push(BaselineItem {
+                repository_path: file.path.clone(),
+                rule_id: rule.rule_id.clone(),
+                syntax_anchor: Some("sql_statement".into()),
+                symbol: None,
+                normalized_fragment: hash,
+                line_hint: Some(v.start_line),
+                exception: None,
+                audit: vec![format!("frozen at {now}")],
+            });
+        }
+    }
+}
+
+fn collect_baseline_dockerfile(
+    src: &str,
+    file: &sker_schema::DiffEntry,
+    bundle: &RuleBundle,
+    now: &str,
+    out: &mut Vec<BaselineItem>,
+) {
+    for rule in bundle.rules.iter().filter(|r| {
+        r.track == RuleTrack::Deterministic
+            && path_matches(&r.scope.include_paths, &r.scope.exclude_paths, &file.path)
+            && !r
+                .exemptions
+                .iter()
+                .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
+    }) {
+        let pattern = rule
+            .signals
+            .iter()
+            .map(|s| s.pattern.as_str())
+            .find(|p| !p.is_empty())
+            .unwrap_or("");
+        let det_yaml = rule.detector_content.as_deref().or_else(|| {
+            let det = rule.detector.as_deref().or(rule.ast_rule.as_deref())?;
+            if det.contains('\n')
+                || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
+            {
+                Some(det)
+            } else {
+                None
+            }
+        });
+        let violations = crate::lang::dockerfile::check_dockerfile_rules(src, pattern, det_yaml);
+        for v in violations {
+            let norm = v
+                .instruction
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let hash = blake3::hash(norm.as_bytes()).to_hex().to_string();
+            out.push(BaselineItem {
+                repository_path: file.path.clone(),
+                rule_id: rule.rule_id.clone(),
+                syntax_anchor: Some("dockerfile_instruction".into()),
+                symbol: None,
+                normalized_fragment: hash,
+                line_hint: Some(v.start_line),
+                exception: None,
+                audit: vec![format!("frozen at {now}")],
+            });
+        }
+    }
 }

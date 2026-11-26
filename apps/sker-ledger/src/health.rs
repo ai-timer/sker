@@ -14,6 +14,7 @@ pub fn noise_rate(not_triggered: u64, human_override: u64, total: u64) -> Option
         Some((not_triggered + human_override) as f64 / total as f64)
     }
 }
+
 pub fn noise_status(rate: Option<f64>) -> bool {
     rate.is_some_and(|r| r > 0.70)
 }
