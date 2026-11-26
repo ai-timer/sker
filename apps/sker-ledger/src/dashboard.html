@@ -5,30 +5,44 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Sker Governance Ledger</title>
   <style>
-    body { font: 15px system-ui, -apple-system, sans-serif; max-width: 980px; margin: 40px auto; padding: 0 18px; color: #202733; background: #f5f7fa; }
+    body { font: 15px system-ui, -apple-system, sans-serif; max-width: 1040px; margin: 40px auto; padding: 0 18px; color: #202733; background: #f5f7fa; }
     h1 { font-size: 26px; margin-bottom: 4px; }
+    h2 { margin-top: 32px; font-size: 20px; }
     .header-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
     .row { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
     .card { background: white; border: 1px solid #dfe5ec; border-radius: 10px; padding: 16px; flex: 1; min-width: 190px; }
     .card b { text-transform: capitalize; color: #4b5563; }
-    button, select, input { padding: 8px 12px; border: 1px solid #bbc5d1; border-radius: 6px; background: white; font: inherit; }
+    button, select, input, textarea { padding: 8px 12px; border: 1px solid #bbc5d1; border-radius: 6px; background: white; font: inherit; }
     button { cursor: pointer; background: #2563eb; color: white; border-color: #1d4ed8; font-weight: 500; }
     button:hover { background: #1d4ed8; }
     button.secondary { background: white; color: #374151; border-color: #d1d5db; }
     button.secondary:hover { background: #f3f4f6; }
+    button.agree-btn { background: #059669; border-color: #047857; color: white; }
+    button.agree-btn:hover { background: #047857; }
+    button.false-comply-btn { background: #dc2626; border-color: #b91c1c; color: white; }
+    button.false-comply-btn:hover { background: #b91c1c; }
     table { width: 100%; border-collapse: collapse; background: white; margin-top: 18px; border-radius: 8px; overflow: hidden; border: 1px solid #e5e7eb; }
     td, th { text-align: left; padding: 10px 12px; border-bottom: 1px solid #e5e7eb; }
     th { background: #f9fafb; font-weight: 600; color: #374151; }
     .muted { color: #687483; }
     .auth-banner { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 16px; margin-bottom: 20px; }
     .auth-error { color: #dc2626; font-size: 13px; margin-top: 6px; }
+    .panel-box { background: white; border: 1px solid #dfe5ec; border-radius: 10px; padding: 18px; margin-top: 16px; }
+    .form-group { margin-bottom: 12px; }
+    .form-group label { display: block; font-weight: 500; font-size: 13px; margin-bottom: 4px; color: #374151; }
+    .form-row { display: flex; gap: 12px; flex-wrap: wrap; }
+    .form-row .form-group { flex: 1; min-width: 180px; }
+    .status-badge { display: inline-block; padding: 2px 8px; border-radius: 9999px; font-size: 12px; font-weight: 500; }
+    .badge-pass { background: #dcfce7; color: #166534; }
+    .badge-warn { background: #fef9c3; color: #854d0e; }
+    .badge-danger { background: #fee2e2; color: #991b1b; }
   </style>
 </head>
 <body>
   <div class="header-bar">
     <div>
       <h1>Sker Governance Ledger</h1>
-      <p class="muted" style="margin: 4px 0 0 0;">Read-only governance signals. Notices never change rule state.</p>
+      <p class="muted" style="margin: 4px 0 0 0;">Read-only governance signals &amp; Human Sampling Verification. Notices never change rule state.</p>
     </div>
     <div id="auth-status">
       <button id="logout-btn" class="secondary" style="display: none;" onclick="logoutDashboard()">Lock / Clear Token</button>
@@ -37,7 +51,7 @@
 
   <div id="auth-panel" class="auth-banner" style="display: none;">
     <h3 style="margin-top: 0; margin-bottom: 8px;">Authentication Required</h3>
-    <p class="muted" style="margin-top: 0; margin-bottom: 12px;">Please provide your <code>LEDGER_BEARER_TOKEN</code> to unlock dashboard metrics and rule health.</p>
+    <p class="muted" style="margin-top: 0; margin-bottom: 12px;">Please provide your <code>LEDGER_BEARER_TOKEN</code> to unlock dashboard metrics and human sampling.</p>
     <div style="display: flex; gap: 8px; align-items: center;">
       <input type="password" id="token-input" placeholder="Enter Bearer Token" style="width: 320px;" onkeydown="if(event.key==='Enter') unlockDashboard()" />
       <button onclick="unlockDashboard()">Unlock Dashboard</button>
@@ -55,9 +69,50 @@
     <button class="secondary" onclick="loadData()">Refresh</button>
   </div>
 
+  <h2>Agent Telemetry Overview</h2>
   <div class="row" id="cards"></div>
 
-  <h2 style="margin-top: 32px; font-size: 20px;">Rule Health</h2>
+  <h2>Human Sampling Verification (US10)</h2>
+  <p class="muted" style="margin-top: -8px;">True human review metrics displayed separately from Agent self-declarations. Zero samples render as "No Data".</p>
+  <div class="row" id="sampling-cards"></div>
+
+  <div class="panel-box">
+    <h3 style="margin-top: 0; margin-bottom: 12px;">Submit Human Sample Verdict</h3>
+    <div class="form-row">
+      <div class="form-group">
+        <label for="sample-reviewer">Reviewer Platform ID *</label>
+        <input type="text" id="sample-reviewer" placeholder="e.g. alice@github" style="width: 100%; box-sizing: border-box;" />
+      </div>
+      <div class="form-group">
+        <label for="sample-rule-id">Rule ID *</label>
+        <input type="text" id="sample-rule-id" placeholder="e.g. sec-sql-injection" style="width: 100%; box-sizing: border-box;" />
+      </div>
+      <div class="form-group">
+        <label for="sample-claimed-state">Agent Claimed State *</label>
+        <select id="sample-claimed-state" style="width: 100%; box-sizing: border-box;">
+          <option value="comply">comply</option>
+          <option value="not_triggered_in_logic">not_triggered_in_logic</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group" style="flex: 2;">
+        <label for="sample-cred">Credential BLAKE3 (64 hex) *</label>
+        <input type="text" id="sample-cred" placeholder="e.g. 550e8400... (64 hex lowercase)" style="width: 100%; box-sizing: border-box;" />
+      </div>
+      <div class="form-group" style="flex: 2;">
+        <label for="sample-evidence">Evidence Ref (Required for False Comply) *</label>
+        <input type="text" id="sample-evidence" placeholder="e.g. path/to/file.rs#L42 or PR comment URL" style="width: 100%; box-sizing: border-box;" />
+      </div>
+    </div>
+    <div style="display: flex; gap: 12px; margin-top: 12px;">
+      <button class="agree-btn" onclick="submitSample('agree')">✓ Agree</button>
+      <button class="false-comply-btn" onclick="submitSample('false_comply')">✗ False Comply</button>
+      <span id="sample-submit-status" style="align-self: center; font-size: 13px; font-weight: 500;"></span>
+    </div>
+  </div>
+
+  <h2>Rule Health</h2>
   <table>
     <thead>
       <tr>
@@ -65,6 +120,7 @@
         <th>Status</th>
         <th>Noise Rate</th>
         <th>Samples</th>
+        <th>Consecutive Noisy</th>
         <th>Notice</th>
       </tr>
     </thead>
@@ -95,7 +151,8 @@
       document.getElementById('auth-panel').style.display = 'block';
       document.getElementById('logout-btn').style.display = 'none';
       document.getElementById('cards').innerHTML = '<p class="muted">Dashboard locked. Please provide Bearer Token above.</p>';
-      document.getElementById('notices').innerHTML = '<tr><td colspan="5" class="muted">Dashboard locked.</td></tr>';
+      document.getElementById('sampling-cards').innerHTML = '<p class="muted">Dashboard locked.</p>';
+      document.getElementById('notices').innerHTML = '<tr><td colspan="6" class="muted">Dashboard locked.</td></tr>';
     }
 
     function showAuthError(msg) {
@@ -109,13 +166,88 @@
       el.style.display = 'none';
     }
 
+    function generateUuid() {
+      return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+        const r = Math.random() * 16 | 0, v = c == 'x' ? r : (r & 0x3 | 0x8);
+        return v.toString(16);
+      });
+    }
+
+    async function submitSample(verdict) {
+      const token = getToken();
+      if (!token) {
+        alert('Please unlock dashboard with Bearer token first.');
+        return;
+      }
+      const reviewer = document.getElementById('sample-reviewer').value.trim();
+      const ruleId = document.getElementById('sample-rule-id').value.trim();
+      const claimedState = document.getElementById('sample-claimed-state').value;
+      const cred = document.getElementById('sample-cred').value.trim();
+      const evidence = document.getElementById('sample-evidence').value.trim();
+      const statusEl = document.getElementById('sample-submit-status');
+
+      if (!reviewer || !ruleId || !cred) {
+        statusEl.style.color = '#dc2626';
+        statusEl.textContent = 'Reviewer, Rule ID, and Credential BLAKE3 are required.';
+        return;
+      }
+      if (verdict === 'false_comply' && !evidence) {
+        statusEl.style.color = '#dc2626';
+        statusEl.textContent = 'Evidence Ref is strictly required for False Comply.';
+        return;
+      }
+
+      statusEl.style.color = '#4b5563';
+      statusEl.textContent = 'Submitting sample...';
+
+      const payload = {
+        schema_version: 'sker.human-samples/v1',
+        samples: [{
+          sample_id: generateUuid(),
+          reviewer: reviewer,
+          credential_blake3: cred,
+          rule_id: ruleId,
+          claimed_state: claimedState,
+          verdict: verdict,
+          evidence_ref: evidence || undefined,
+          reviewed_at: new Date().toISOString()
+        }]
+      };
+
+      try {
+        const res = await fetch('/api/v1/human-samples', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + token
+          },
+          body: JSON.stringify(payload)
+        });
+
+        if (res.ok) {
+          const receipt = await res.json();
+          statusEl.style.color = '#059669';
+          statusEl.textContent = `Success! Sample accepted (${receipt.accepted_sample_ids.length} accepted, ${receipt.superseded_sample_ids.length} superseded).`;
+          loadData();
+        } else {
+          const err = await res.json().catch(() => ({ message: res.statusText }));
+          statusEl.style.color = '#dc2626';
+          statusEl.textContent = `Error (${res.status}): ${err.message || 'Submission failed'}`;
+        }
+      } catch (e) {
+        statusEl.style.color = '#dc2626';
+        statusEl.textContent = 'Network error while submitting sample.';
+      }
+    }
+
     async function loadData() {
       const token = getToken();
       if (!token) {
         document.getElementById('auth-panel').style.display = 'block';
         document.getElementById('logout-btn').style.display = 'none';
         document.getElementById('cards').innerHTML = '<p class="muted">Authentication required to view metrics.</p>';
-        document.getElementById('notices').innerHTML = '<tr><td colspan="5" class="muted">Authentication required.</td></tr>';
+        document.getElementById('sampling-cards').innerHTML = '<p class="muted">Authentication required.</p>';
+        document.getElementById('notices').innerHTML = '<tr><td colspan="6" class="muted">Authentication required.</td></tr>';
         return;
       }
 
@@ -123,18 +255,19 @@
       const headers = { 'Authorization': 'Bearer ' + token };
 
       try {
-        const [m, h] = await Promise.all([
+        const [m, h, s] = await Promise.all([
           fetch('/api/v1/metrics/overview?window=' + w, { headers }),
-          fetch('/api/v1/rules/health?window=' + w, { headers })
+          fetch('/api/v1/rules/health?window=' + w, { headers }),
+          fetch('/api/v1/metrics/human-sampling?window=' + w, { headers })
         ]);
 
-        if (m.status === 401 || h.status === 401) {
+        if (m.status === 401 || h.status === 401 || s.status === 401) {
           logoutDashboard();
           showAuthError('Authentication failed (HTTP 401): Invalid Bearer Token. Please re-enter.');
           return;
         }
 
-        if (!m.ok || !h.ok) {
+        if (!m.ok || !h.ok || !s.ok) {
           document.querySelector('#cards').innerHTML = '<p>Ledger data unavailable.</p>';
           return;
         }
@@ -143,7 +276,9 @@
         document.getElementById('auth-panel').style.display = 'none';
         document.getElementById('logout-btn').style.display = 'inline-block';
 
-        const a = await m.json(), b = await h.json();
+        const a = await m.json(), b = await h.json(), c = await s.json();
+
+        // 1. Telemetry Overview Cards
         document.querySelector('#cards').innerHTML = a.metrics.map(x =>
           `<section class="card">
             <b>${x.key.replaceAll('_', ' ')}</b>
@@ -154,15 +289,42 @@
           </section>`
         ).join('');
 
+        // 2. Human Sampling Cards (US10)
+        document.querySelector('#sampling-cards').innerHTML = `
+          <section class="card" style="border-left: 4px solid #2563eb;">
+            <b>True Mismatch Rate</b>
+            <div style="font-size: 24px; margin: 8px 0; font-weight: 600; color: ${c.mismatch_rate === null ? '#6b7280' : c.mismatch_rate > 0.1 ? '#dc2626' : '#059669'};">
+              ${c.mismatch_rate === null ? 'No Data' : (c.mismatch_rate * 100).toFixed(1) + '%'}
+            </div>
+            <small class="muted">${c.false_comply_count} false comply / ${c.sample_count} total effective samples</small>
+          </section>
+          <section class="card" style="border-left: 4px solid #059669;">
+            <b>Cohen's Kappa (Agreement)</b>
+            <div style="font-size: 24px; margin: 8px 0; font-weight: 600;">
+              ${c.cohens_kappa === null ? 'No Data' : c.cohens_kappa.toFixed(3)}
+            </div>
+            <small class="muted">${c.agreement_count} agree / ${c.sample_count} effective samples</small>
+          </section>
+          <section class="card" style="border-left: 4px solid #7c3aed;">
+            <b>Sampling Freshness</b>
+            <div style="font-size: 24px; margin: 8px 0; font-weight: 600; text-transform: capitalize;">
+              ${c.freshness}
+            </div>
+            <small class="muted">Effective window: ${c.window.label} (${c.sample_count} reviews)</small>
+          </section>
+        `;
+
+        // 3. Rule Health Table with consecutive_noisy_windows
         document.querySelector('#notices').innerHTML = b.notices.map(x =>
           `<tr>
             <td><code>${x.rule_id}</code></td>
-            <td><span style="font-weight: 500;">${x.status}</span></td>
+            <td><span class="status-badge ${x.status === 'noisy' ? 'badge-danger' : x.status.includes('expired') ? 'badge-danger' : 'badge-warn'}">${x.status}</span></td>
             <td>${x.noise_rate === null ? '—' : (x.noise_rate * 100).toFixed(1) + '%'}</td>
             <td>${x.sample_count}</td>
+            <td>${x.consecutive_noisy_windows !== undefined && x.consecutive_noisy_windows !== null ? x.consecutive_noisy_windows : '—'}</td>
             <td>${x.message}</td>
           </tr>`
-        ).join('') || '<tr><td colspan="5" class="muted">No notices</td></tr>';
+        ).join('') || '<tr><td colspan="6" class="muted">No notices</td></tr>';
       } catch (err) {
         document.querySelector('#cards').innerHTML = '<p class="auth-error">Failed to connect to Ledger API.</p>';
       }
