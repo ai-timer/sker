@@ -1,0 +1,34 @@
+name: Governance Sync
+
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  governance-sync:
+    if: vars.SKER_LEDGER_URL != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Sync governance candidates
+        env:
+          SKER_LEDGER_URL: ${{ vars.SKER_LEDGER_URL }}
+          SKER_LEDGER_TOKEN: ${{ secrets.SKER_LEDGER_TOKEN }}
+          GH_TOKEN: ${{ secrets.SKER_GOVERNANCE_TOKEN || github.token }}
+        run: cargo run --locked -p sker -- governance sync --ledger-url "$SKER_LEDGER_URL"

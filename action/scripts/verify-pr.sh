@@ -6,6 +6,8 @@ actor="${SKER_ACTOR:-human}"
 code="${SKER_EXIT_CODE:-2}"
 report="${INPUT_REPORT_FILE:-sker-check-report.json}"
 credential="${INPUT_CREDENTIAL_FILE:-.sker/credential.json}"
+adjudications="${SKER_ADJUDICATIONS_FILE:-}"
+pr_context="${SKER_PR_CONTEXT_FILE:-}"
 fail() { echo "::error::$1"; exit 1; }
 
 # Validate complete report shape/status according to the frozen cli-ci contract.
@@ -48,8 +50,17 @@ if [[ "$actor" == agent ]]; then
   fi
   if [[ "$verify_help" == *"--credential"* ]]; then
     # Real sker binary: built-in pure-Rust BLAKE3 + RFC 8785 verification, no external b3sum.
-    "$sker_bin" verify-credential --credential "$credential" --report "$report" >/dev/null \
-      || fail "Agent credential is stale, tampered, malformed, or missing a required semantic declaration"
+    verify_args=(verify-credential --credential "$credential" --report "$report")
+    if [[ -n "$adjudications" || -n "$pr_context" ]]; then
+      [[ -n "$adjudications" && -n "$pr_context" ]] || fail "Adjudication files must include both --adjudications and --pr-context"
+      [[ -f "$adjudications" && -f "$pr_context" ]] || fail "Verified adjudication files are missing"
+      if [[ "$verify_help" != *"--adjudications"* || "$verify_help" != *"--pr-context"* ]]; then
+        fail "Installed Sker CLI does not support escalation adjudications"
+      fi
+      verify_args+=(--adjudications "$adjudications" --pr-context "$pr_context")
+    fi
+    "$sker_bin" "${verify_args[@]}" >/dev/null \
+      || fail "Agent credential is stale, tampered, malformed, missing a required semantic declaration, or has an unverified escalation"
   else
     # Legacy fallback for mock-binary test environments that lack a real sker executable.
     [[ "$(command -v b3sum || true)" ]] || fail "BLAKE3 verifier is unavailable; refusing to accept Agent credential"

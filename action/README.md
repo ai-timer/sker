@@ -50,12 +50,21 @@ jobs:
    ```text
    sker check --ci --sarif <sarif-file> --json <report-file>
    ```
-3. **Agent Credential & Integrity Gate (`verify-pr.sh`)**:
-   - For Agent PRs: verifies that `.sker/credential.json` binds the exact git diff BLAKE3 digest and active playbook bundle digest, validates semantic attestations, and enforces exit code rules.
+3. **Escalation Adjudication (`adjudicate.sh`)**: For Agent PRs, parses standalone `/sker approve-escalate <rule-id>` comments and verifies the approver, permission, affected paths, and comment-time head commit through the GitHub API.
+4. **Agent Credential & Integrity Gate (`verify-pr.sh`)**:
+   - For Agent PRs: verifies that `.sker/credential.json` binds the exact git diff BLAKE3 digest and active playbook bundle digest, validates semantic attestations, and passes verified adjudications plus current PR context to `sker verify-credential`.
    - For Human PRs: deterministic exit code 1 blocks; non-deterministic findings (code 2) fail-open.
-4. **SARIF Upload**: Uploads findings to GitHub Advanced Security Code Scanning.
-5. **PR Compliance Matrix (`report-pr.sh`)**: Comments an idempotent compliance matrix and self-check card onto the pull request.
-6. **Telemetry Ingestion (`post-ledger-event.sh`)**: (Optional) Sends sanitized telemetry to Sker Ledger (fail-open, asynchronous).
+5. **SARIF Upload**: Uploads findings to GitHub Advanced Security Code Scanning.
+6. **PR Compliance Matrix (`report-pr.sh`)**: Comments an idempotent compliance matrix and self-check card onto the pull request.
+7. **Telemetry Ingestion (`post-ledger-event.sh`)**: (Optional) Sends sanitized telemetry to Sker Ledger (fail-open, asynchronous).
+
+## Escalation Adjudication
+
+A reviewer can release an `escalate` credential verdict only by posting the exact standalone command `/sker approve-escalate <rule-id>`. The comment author must not be the PR author and must have repository Write/Maintain permission or be the CodeOwner of every affected path for that rule. The action queries GitHub for these facts; ambiguous commands, bots, self-approvals, insufficient permissions, and unverifiable comments are ignored.
+
+Each accepted adjudication is bound to the PR head commit at comment creation. A later commit or force-push changes `head_sha`, so the earlier adjudication no longer releases the escalation. The action writes contract-shaped `--adjudications` and `--pr-context` JSON files and supplies both to `sker verify-credential`.
+
+This requires a Sker CLI that implements the v0.2.1 adjudication flags. Older CLIs fail closed when an escalation remains; they cannot use an approval comment to bypass credential verification.
 
 ## Action Inputs
 
