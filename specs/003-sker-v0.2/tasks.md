@@ -102,30 +102,30 @@
 
 ### Lane E — CLI Assembly (Write Lock: `crates/sker-cli/**`)
 
-- [ ] T050 [P] [US1] 在 `crates/sker-cli/src/commands/sync.rs` 中装配 `sker sync` 与 `sker cache prune` 命令；验收: `cargo test -p sker-cli -- commands::sync`
-- [ ] T051 [P] [US2] 在 `crates/sker-cli/src/commands/capture.rs` 中装配 `sker capture` 命令，支持 `--source`, `--before`, `--after`, `--dry-run` 选项，将 Proposal 写入 `.sker/proposals/`；验收: `cargo test -p sker-cli -- commands::capture`
-- [ ] T052 [P] [US3] 在 `crates/sker-cli/src/commands/preset.rs` 中装配 `sker preset list` 与 `sker preset import <pack>` 命令；验收: `cargo test -p sker-cli -- commands::preset`
-- [ ] T053 [P] [US4] 在 `crates/sker-cli/src/commands/model.rs` 中装配 `sker model download`（支持 `--url` 与环境变量 `HF_ENDPOINT` 镜像）与 `sker model status` 命令；验收: `cargo test -p sker-cli -- commands::model`
-- [ ] T054 [P] [US7] 在 `crates/sker-cli/src/commands/mcp.rs` 中扩展 `sker mcp` 命令支持 `--http <bind_addr>` 与 `--token <secret>` 启动 Streamable HTTP 模式；验收: `cargo test -p sker-cli -- commands::mcp`
-- [ ] T055 [P] [US5] 在 `crates/sker-cli/src/commands/hook.rs` 中装配 `sker hook post-tool-use` 命令，从 stdin 接收 JSON 并输出 `MicroCheckResult`；验收: `cargo test -p sker-cli -- commands::hook`
-- [ ] T056 [P] [US8] 在 `crates/sker-cli/src/commands/governance.rs` 中实现 `sker governance sync` 命令：读取 Ledger Health 端点，识别连续高噪与超期规则，向 Playbook 仓库幂等提交候选 PR（幂等键 `rule_id + action`），本地状态记录已提 PR，Agent 绝不执行合并；验收: `cargo test -p sker-cli -- commands::governance`
-- [ ] T057 [P] [US9] 在 `crates/sker-cli/src/commands/verify_credential.rs` 中扩展 `sker verify-credential`，对齐 `contracts/cli-ci.json` 规范支持 `--adjudications <path>` 与 `--pr-context <path>` 参数（优先读取 JSON 文件路径，并兼容 `@path` 与行内 JSON 字符串）执行 escalate 裁决有效性校验；验收: `cargo test -p sker-cli -- commands::verify_credential`
-- [ ] T058 [P] [US1] 在 `crates/sker-cli/tests/cli_v02_assembly.rs` 中编写 CLI 新增命令的端到端集成测试；验收: `cargo test -p sker-cli --test cli_v02_assembly`
+- [x] T050 [P] [US1] 在 `crates/sker-cli/src/commands/sync.rs` 中装配 `sker sync` 与 `sker cache prune` 命令；验收: `cargo test -p sker-cli -- commands::sync`
+- [x] T051 [P] [US2] 在 `crates/sker-cli/src/commands/capture.rs` 中装配 `sker capture` 命令，支持 `--source`, `--before`, `--after`, `--dry-run` 选项，将 Proposal 写入 `.sker/proposals/`；验收: `cargo test -p sker-cli -- commands::capture`
+- [x] T052 [P] [US3] 在 `crates/sker-cli/src/commands/preset.rs` 中装配 `sker preset list` 与 `sker preset import <pack>` 命令；验收: `cargo test -p sker-cli -- commands::preset`
+- [x] T053 [P] [US4] 在 `crates/sker-cli/src/commands/model.rs` 中装配 `sker model download`（支持 `--url` 与环境变量 `HF_ENDPOINT` 镜像）与 `sker model status` 命令；验收: `cargo test -p sker-cli -- commands::model`
+- [x] T054 [P] [US7] 在 `crates/sker-cli/src/commands/mcp.rs` 中扩展 `sker mcp` 命令支持 `--http <bind_addr>` 与 `--token <secret>` 启动 Streamable HTTP 模式；验收: `cargo test -p sker-cli -- commands::mcp`
+- [x] T055 [P] [US5] 在 `crates/sker-cli/src/commands/hook.rs` 中装配 `sker hook post-tool-use` 命令，从 stdin 接收 JSON 并输出 `MicroCheckResult`；验收: `cargo test -p sker-cli -- commands::hook`
+- [x] T056 [P] [US8] 在 `crates/sker-cli/src/commands/governance.rs` 中实现 `sker governance sync` 命令：读取 Ledger Health 端点，识别连续高噪与超期规则，向 Playbook 仓库幂等提交候选 PR（幂等键 `rule_id + action`），本地状态记录已提 PR，Agent 绝不执行合并；验收: `cargo test -p sker-cli -- commands::governance`
+- [x] T057 [P] [US9] 在 `crates/sker-cli/src/commands/verify_credential.rs` 中扩展 `sker verify-credential`，对齐 `contracts/cli-ci.json` 规范支持 `--adjudications <path>` 与 `--pr-context <path>` 参数（优先读取 JSON 文件路径，并兼容 `@path` 与行内 JSON 字符串）执行 escalate 裁决有效性校验；验收: `cargo test -p sker-cli -- commands::verify_credential`
+- [x] T058 [P] [US1] 在 `crates/sker-cli/tests/cli_v02_assembly.rs` 中编写 CLI 新增命令的端到端集成测试；验收: `cargo test -p sker-cli --test cli_v02_assembly`
 
 ### Lane F — CI Action, Release & Build Config (Write Lock: `action/**`, `.github/workflows/**`, `dist-workspace.toml`)
 
-- [ ] T059 [P] [US9] 在 `action/scripts/adjudicate.sh` 中实现 `/sker approve-escalate <rule-id>` PR 评论解析，调用平台 API 复核裁决者非 PR 作者且具备 Write/Maintain/CodeOwner 权限，并提取当前 PR `head_sha`；验收: `bash action/scripts/test-action.sh`
-- [ ] T060 [P] [US9] 在 `action/scripts/verify-pr.sh` 中接入裁决结果，调用 `sker verify-credential --adjudications ...`，确保 head_sha 严格绑定，任何新的 push 立即使旧裁决失效；验收: `bash action/scripts/test-action.sh`
-- [ ] T061 [P] [US8] 在 `.github/workflows/governance-sync.yml` 中编写定时触发 `sker governance sync` 的 GitHub Actions workflow 模板；验收: `actionlint .github/workflows/governance-sync.yml` 或语法检查
-- [ ] T062 [P] [US6] 在 `dist-workspace.toml` 中配置构建目标，新增 `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `x86_64-pc-windows-msvc`，并在 installers 中新增 `"powershell"`；验收: `cargo check --workspace`
-- [ ] T063 [P] [US6] 在 `.github/workflows/ci.yml` 中新增专门的依赖禁入门禁步骤，执行：  
+- [x] T059 [P] [US9] 在 `action/scripts/adjudicate.sh` 中实现 `/sker approve-escalate <rule-id>` PR 评论解析，调用平台 API 复核裁决者非 PR 作者且具备 Write/Maintain/CodeOwner 权限，并提取当前 PR `head_sha`；验收: `bash action/scripts/test-action.sh`
+- [x] T060 [P] [US9] 在 `action/scripts/verify-pr.sh` 中接入裁决结果，调用 `sker verify-credential --adjudications ...`，确保 head_sha 严格绑定，任何新的 push 立即使旧裁决失效；验收: `bash action/scripts/test-action.sh`
+- [x] T061 [P] [US8] 在 `.github/workflows/governance-sync.yml` 中编写定时触发 `sker governance sync` 的 GitHub Actions workflow 模板；验收: `actionlint .github/workflows/governance-sync.yml` 或语法检查
+- [x] T062 [P] [US6] 在 `dist-workspace.toml` 中配置构建目标，新增 `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `x86_64-pc-windows-msvc`，并在 installers 中新增 `"powershell"`；验收: `cargo check --workspace`
+- [x] T063 [P] [US6] 在 `.github/workflows/ci.yml` 中新增专门的依赖禁入门禁步骤，执行：  
   `cargo tree -i openssl-sys && exit 1 || true`  
   `cargo tree -i git2 && exit 1 || true`  
   `cargo tree -i onig_sys && exit 1 || true`  
   `cargo tree -i zstd-sys && exit 1 || true`  
   `cargo tree -i esaxx-rs -f "{p} [{f}]" | grep -q 'cpp' && exit 1 || true`  
   验收: 在本地执行上述检查均正常通过
-- [ ] T064 [P] [US9] 在 `action/scripts/test-action.sh` 中增加 escalate 自签被阻、非作者通过、head_sha 变更失效的完整测试用例；验收: `bash action/scripts/test-action.sh`
+- [x] T064 [P] [US9] 在 `action/scripts/test-action.sh` 中增加 escalate 自签被阻、非作者通过、head_sha 变更失效的完整测试用例；验收: `bash action/scripts/test-action.sh`
 
 **Checkpoint**: CLI 全部命令装配完毕，GitHub Action 与打包配置就绪，CI 禁入依赖检查通过。
 
