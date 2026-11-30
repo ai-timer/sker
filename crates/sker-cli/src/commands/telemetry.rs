@@ -34,7 +34,7 @@ pub fn report_event_with_counters_async(
     }
     let token = find_telemetry_token(repo);
 
-    let occurred_at = super::now();
+    let occurred_at = sker_schema::Timestamp::now();
     let event_id = generate_uuid();
     let bundle_sha256 = bundle_sha256.to_string();
     let event_type = event_type.to_string();
@@ -106,6 +106,60 @@ pub fn report_event_with_counters_async(
         }
         let _ = req.send_json(&batch);
     });
+}
+
+pub fn report_adjudication_events(bundle_sha256: &str, adjudications: &[(&str, bool)]) {
+    if adjudications.is_empty() {
+        return;
+    }
+    let endpoint = std::env::var("SKER_TELEMETRY_ENDPOINT")
+        .or_else(|_| std::env::var("SKER_LEDGER_URL"))
+        .ok();
+    let Some(endpoint) = endpoint.filter(|value| !value.trim().is_empty()) else {
+        return;
+    };
+    let token = std::env::var("LEDGER_BEARER_TOKEN")
+        .or_else(|_| std::env::var("SKER_LEDGER_TOKEN"))
+        .ok();
+    let target_url = if endpoint.contains("/api/v1/events") {
+        endpoint
+    } else if endpoint.trim_end_matches('/').ends_with("/api/v1") {
+        format!("{}/events", endpoint.trim_end_matches('/'))
+    } else {
+        format!("{}/api/v1/events", endpoint.trim_end_matches('/'))
+    };
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_millis(1500)))
+        .build()
+        .new_agent();
+    for chunk in adjudications.chunks(500) {
+        let events: Vec<_> = chunk
+            .iter()
+            .map(|(rule_id, verified)| {
+                serde_json::json!({
+                    "event_id": generate_uuid(),
+                    "occurred_at": sker_schema::Timestamp::now(),
+                    "event_type": "adjudication",
+                    "rule_id": rule_id,
+                    "bundle_sha256": bundle_sha256,
+                    "labels": {
+                        "repository_class": "unknown",
+                        "language": "unknown",
+                        "outcome": if *verified { "pass" } else { "block" }
+                    }
+                })
+            })
+            .collect();
+        let batch = serde_json::json!({
+            "schema_version": "sker.ledger-events/v1",
+            "events": events
+        });
+        let mut request = agent.post(&target_url);
+        if let Some(token) = &token {
+            request = request.header("Authorization", &format!("Bearer {}", token.trim()));
+        }
+        let _ = request.send_json(&batch);
+    }
 }
 
 fn find_telemetry_token(repo: &Path) -> Option<String> {

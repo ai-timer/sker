@@ -1,5 +1,5 @@
 use super::find_repo;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use sker_schema::{AGENT_PRESETS, AgentConfig, CustomAgentConfig, find_agent_preset};
 use std::{fs, path::Path};
 
@@ -148,7 +148,7 @@ fn save_agents_to_config(repo: &Path, agents: &[AgentConfig]) -> Result<()> {
     let mut val: serde_yaml_ng::Value = if cfg_path.exists() {
         let bytes = fs::read(&cfg_path)?;
         serde_yaml_ng::from_slice(&bytes)
-            .unwrap_or_else(|_| serde_yaml_ng::to_value(serde_json::json!({})).unwrap())
+            .with_context(|| format!("parsing configuration {}", cfg_path.display()))?
     } else {
         serde_yaml_ng::to_value(serde_json::json!({
             "schema_version": "sker.config/v1",

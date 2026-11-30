@@ -3,7 +3,6 @@ use sker_schema::{RuleBundle, RuleEntry};
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub fn find_repo(path: &Path) -> Result<PathBuf> {
@@ -19,45 +18,16 @@ pub fn find_repo(path: &Path) -> Result<PathBuf> {
     };
     Ok(p)
 }
-pub fn now() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let days = (seconds / 86_400) as i64;
-    let day_seconds = seconds % 86_400;
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let mut year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = mp + if mp < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-    let hour = day_seconds / 3_600;
-    let minute = (day_seconds % 3_600) / 60;
-    let second = day_seconds % 60;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
-}
 pub fn load_rules(repo: &Path) -> Result<Vec<RuleEntry>> {
     let mut files = Vec::new();
     let rules = repo.join(".sker/rules");
     if rules.exists() {
         collect_rules(&rules, &mut files)?;
     }
-    // Check .sker.yaml first (standard project root config), then fallback to sker.yaml (playbook manifest)
-    let cfg_file = if repo.join(".sker.yaml").exists() {
-        Some(repo.join(".sker.yaml"))
-    } else if repo.join("sker.yaml").exists() {
-        Some(repo.join("sker.yaml"))
-    } else {
-        None
-    };
-    if let Some(cfg_path) = cfg_file {
+    let playbook = repo.join(sker_schema::PLAYBOOK_CONFIG_FILE);
+    if playbook.exists() {
         let cfg: serde_yaml_ng::Value = serde_yaml_ng::from_slice(
-            &fs::read(&cfg_path).with_context(|| format!("reading {}", cfg_path.display()))?,
+            &fs::read(&playbook).with_context(|| format!("reading {}", playbook.display()))?,
         )?;
         if let Some(list) = cfg.get("rules").and_then(|v| v.as_sequence()) {
             for p in list {
@@ -78,13 +48,7 @@ pub fn load_rules(repo: &Path) -> Result<Vec<RuleEntry>> {
         let det_ref = entry
             .detector
             .as_deref()
-            .or(entry.ast_rule.as_deref())
-            .or_else(|| {
-                entry
-                    .signals
-                    .iter()
-                    .find_map(|s| s.detector.as_deref().or(s.ast_rule.as_deref()))
-            });
+            .or_else(|| entry.signals.iter().find_map(|s| s.detector.as_deref()));
         if let Some(det_path) = det_ref
             && entry.detector_content.is_none()
         {
@@ -134,86 +98,19 @@ pub fn bundle(repo: &Path) -> Result<RuleBundle> {
 }
 
 pub fn bundle_with_override(repo: &Path, bundle_override: Option<&Path>) -> Result<RuleBundle> {
-    if let Some(p) = bundle_override {
-        if p.is_file() {
-            if p.extension().is_some_and(|ext| ext == "json") {
-                let b: RuleBundle = serde_json::from_slice(&fs::read(p)?)?;
-                b.validate()?;
-                let expected_hash = sker_schema::compute_bundle_sha256(&b.sources, &b.rules)?;
-                if b.bundle_sha256 != expected_hash {
-                    bail!(
-                        "bundle sha256 mismatch: recorded {}, computed {}",
-                        b.bundle_sha256,
-                        expected_hash
-                    );
-                }
-                return Ok(b);
-            }
-            let bytes =
-                fs::read(p).with_context(|| format!("reading bundle archive {}", p.display()))?;
-            let b = sker_schema::validate_bundle_archive(&bytes)
-                .map_err(|e| anyhow::anyhow!("corrupt bundle archive: {e}"))?;
-            let expected_hash = sker_schema::compute_bundle_sha256(&b.sources, &b.rules)
-                .map_err(|e| anyhow::anyhow!("bundle sha256 computation failed: {e}"))?;
-            if b.bundle_sha256 != expected_hash {
-                bail!(
-                    "bundle archive sha256 mismatch: recorded {}, computed {}",
-                    b.bundle_sha256,
-                    expected_hash
-                );
-            }
-            return Ok(b);
-        } else if p.is_dir() {
-            let rkyv_path = p.join("bundle.rkyv");
-            if rkyv_path.exists() {
-                return bundle_with_override(repo, Some(&rkyv_path));
-            }
-            let json_path = p.join("bundle.json");
-            if json_path.exists() {
-                return bundle_with_override(repo, Some(&json_path));
-            }
-        }
+    if let Some(path) = bundle_override {
+        let archive = if path.is_dir() {
+            path.join("bundle.rkyv")
+        } else {
+            path.to_path_buf()
+        };
+        let bytes = fs::read(&archive)
+            .with_context(|| format!("reading bundle archive {}", archive.display()))?;
+        return sker_schema::validate_bundle_archive(&bytes)
+            .map_err(|error| anyhow::anyhow!("corrupt bundle archive: {error}"));
     }
-    let rkyv_path = repo.join(".sker/bundle.rkyv");
-    if rkyv_path.exists() {
-        let bytes = fs::read(&rkyv_path)
-            .with_context(|| format!("reading bundle archive {}", rkyv_path.display()))?;
-        let b = sker_schema::validate_bundle_archive(&bytes)
-            .map_err(|e| anyhow::anyhow!("corrupt bundle archive: {e}"))?;
-        let expected_hash = sker_schema::compute_bundle_sha256(&b.sources, &b.rules)
-            .map_err(|e| anyhow::anyhow!("bundle sha256 computation failed: {e}"))?;
-        if b.bundle_sha256 != expected_hash {
-            bail!(
-                "bundle archive sha256 mismatch: recorded {}, computed {}",
-                b.bundle_sha256,
-                expected_hash
-            );
-        }
-        return Ok(b);
-    }
-    let json_path = repo.join(".sker/bundle.json");
-    if json_path.exists() {
-        let b: RuleBundle = serde_json::from_slice(
-            &fs::read(&json_path)
-                .with_context(|| format!("reading bundle {}", json_path.display()))?,
-        )?;
-        b.validate()?;
-        let expected_hash = sker_schema::compute_bundle_sha256(&b.sources, &b.rules)
-            .map_err(|e| anyhow::anyhow!("bundle sha256 computation failed: {e}"))?;
-        if b.bundle_sha256 != expected_hash {
-            bail!(
-                "bundle sha256 mismatch: recorded {}, computed {}",
-                b.bundle_sha256,
-                expected_hash
-            );
-        }
-        return Ok(b);
-    }
-    bail!(
-        "missing bundle at {} or {}; run `sker compile`",
-        rkyv_path.display(),
-        json_path.display()
-    )
+    sker_schema::load_verified_bundle(repo)
+        .map_err(|error| anyhow::anyhow!("{error}; run `sker compile`"))
 }
 pub fn atomic_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));

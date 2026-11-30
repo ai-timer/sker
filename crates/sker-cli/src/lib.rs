@@ -39,11 +39,71 @@ pub enum Command {
         update_lock: bool,
     },
 
+    #[command(about = "Synchronize configured remote rule sources and update .sker.lock")]
+    Sync {
+        #[arg(long, default_value = ".", help = "Path to target repository root")]
+        repo: PathBuf,
+    },
+
+    #[command(about = "Manage local Sker caches")]
+    Cache {
+        #[command(subcommand)]
+        operation: CacheCommand,
+
+        #[arg(
+            long,
+            default_value = ".",
+            global = true,
+            help = "Path to target repository root"
+        )]
+        repo: PathBuf,
+    },
+
+    #[command(about = "Capture a deterministic rule candidate from a code snippet")]
+    Capture {
+        #[arg(long, default_value = ".", help = "Path to target repository root")]
+        repo: PathBuf,
+
+        #[arg(long, help = "Source file path, relative to the repository")]
+        source: Option<PathBuf>,
+
+        #[arg(long, help = "Base Git revision when capturing a diff")]
+        before: Option<String>,
+
+        #[arg(long, help = "Head Git revision when capturing a diff")]
+        after: Option<String>,
+
+        #[arg(
+            long = "message",
+            alias = "intent",
+            help = "Natural language rule intent"
+        )]
+        intent: Option<String>,
+
+        #[arg(long, help = "Source language (inferred from --source when omitted)")]
+        language: Option<String>,
+
+        #[arg(long, default_value = "forbid", value_parser = ["forbid", "require"])]
+        expected: String,
+
+        #[arg(long, help = "Optional rule domain")]
+        domain: Option<String>,
+
+        #[arg(long, help = "Optional rule title")]
+        title: Option<String>,
+
+        #[arg(long, value_delimiter = ',', help = "Optional rule synonyms")]
+        synonyms: Vec<String>,
+
+        #[arg(long, help = "Preview the candidate without writing a proposal")]
+        dry_run: bool,
+    },
+
     #[command(about = "Run incremental rule analysis on git diff lines")]
     Check {
         #[arg(
             long,
-            help = "Path to compiled bundle (.rkyv or .json file, or directory)"
+            help = "Path to verified compiled bundle archive (.rkyv), or directory"
         )]
         bundle: Option<PathBuf>,
 
@@ -77,7 +137,7 @@ pub enum Command {
     Consult {
         #[arg(
             long,
-            help = "Path to compiled bundle (.rkyv or .json file, or directory)"
+            help = "Path to verified compiled bundle archive (.rkyv), or directory"
         )]
         bundle: Option<PathBuf>,
 
@@ -105,7 +165,7 @@ pub enum Command {
     Search {
         #[arg(
             long,
-            help = "Path to compiled bundle (.rkyv or .json file, or directory)"
+            help = "Path to verified compiled bundle archive (.rkyv), or directory"
         )]
         bundle: Option<PathBuf>,
 
@@ -152,6 +212,12 @@ pub enum Command {
             help = "Path to the recomputed CheckReport JSON"
         )]
         report: PathBuf,
+
+        #[arg(long, help = "Escalation adjudications: @path or inline JSON")]
+        adjudications: Option<String>,
+
+        #[arg(long, help = "Pull request context: @path or inline JSON")]
+        pr_context: Option<String>,
     },
 
     #[command(about = "Propose a new rule entry from incident rationale")]
@@ -197,6 +263,40 @@ pub enum Command {
         git_hooks: bool,
     },
 
+    #[command(about = "Manage embedded rule templates")]
+    Rule {
+        #[command(subcommand)]
+        operation: RuleCommand,
+
+        #[arg(
+            long,
+            default_value = ".",
+            global = true,
+            help = "Path to target repository root"
+        )]
+        repo: PathBuf,
+    },
+
+    #[command(about = "Manage embedded rule template packs", alias = "rule-template")]
+    Preset {
+        #[command(subcommand)]
+        operation: TemplateCommand,
+
+        #[arg(
+            long,
+            default_value = ".",
+            global = true,
+            help = "Path to target repository root"
+        )]
+        repo: PathBuf,
+    },
+
+    #[command(about = "Manage the pinned local vector model")]
+    Model {
+        #[command(subcommand)]
+        operation: ModelCommand,
+    },
+
     #[command(about = "Manage declarative agent integrations")]
     Agent {
         #[command(subcommand)]
@@ -212,6 +312,12 @@ pub enum Command {
         repo: PathBuf,
     },
 
+    #[command(about = "Synchronize governance candidates from Ledger health evidence")]
+    Governance {
+        #[command(subcommand)]
+        operation: GovernanceCommand,
+    },
+
     #[command(about = "Manage legacy violation baseline snapshots")]
     Baseline {
         #[command(subcommand)]
@@ -221,10 +327,23 @@ pub enum Command {
         repo: PathBuf,
     },
 
-    #[command(about = "Start Model Context Protocol (MCP) server over stdio")]
+    #[command(about = "Start Model Context Protocol (MCP) server over stdio or Streamable HTTP")]
     Mcp {
         #[arg(long, default_value = ".", help = "Path to target repository root")]
         repo: PathBuf,
+
+        #[arg(long, help = "Bind address for stateless Streamable HTTP mode")]
+        http: Option<String>,
+
+        #[arg(long, help = "Optional Bearer token required by HTTP clients")]
+        token: Option<String>,
+
+        #[arg(
+            long,
+            value_delimiter = ',',
+            help = "Additional allowed HTTP Host values"
+        )]
+        allowed_hosts: Vec<String>,
     },
 
     #[command(about = "Execute tool-use / pre-save interception hook")]
@@ -234,10 +353,74 @@ pub enum Command {
 
         #[arg(
             long,
+            value_parser = ["pre-tool-use", "post-tool-use"],
+            help = "Hook event to handle"
+        )]
+        event: Option<String>,
+
+        #[arg(value_name = "EVENT", value_parser = ["pre-tool-use", "post-tool-use"])]
+        pos_event: Option<String>,
+
+        #[arg(
+            long,
             help = "Exit with code 1 if deterministic BLOCK rules are violated"
         )]
         hard_block: bool,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CacheCommand {
+    #[command(about = "Remove cached archives not referenced by .sker.lock")]
+    Prune,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RuleCommand {
+    #[command(about = "List or import canonical rule templates")]
+    Template {
+        #[command(subcommand)]
+        operation: TemplateCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TemplateCommand {
+    #[command(about = "List embedded rule template packs")]
+    List,
+
+    #[command(about = "Import a rule template pack into the repository")]
+    Import {
+        #[arg(help = "Template pack id (sql, dockerfile, hcl, java)")]
+        pack: String,
+
+        #[arg(
+            long = "conflict",
+            alias = "on-conflict",
+            default_value = "skip",
+            value_parser = ["skip", "rename"],
+            help = "How to handle an existing rule id"
+        )]
+        conflict: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ModelCommand {
+    #[command(about = "Download and verify the release-pinned vector model")]
+    Download {
+        #[arg(default_value = sker_schema::DEFAULT_MODEL_ID)]
+        model: String,
+
+        #[arg(
+            long,
+            help = "Override the model weights URL (SHA-256 remains release-pinned)"
+        )]
+        url: Option<String>,
+    },
+
+    #[command(about = "Report local vector model integrity status")]
+    Status,
 }
 
 #[derive(Subcommand, Debug)]
@@ -253,6 +436,27 @@ pub enum BaselineCommand {
 
     #[command(about = "Prune resolved baseline items that no longer trigger violations")]
     Prune,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GovernanceCommand {
+    #[command(about = "Fetch Ledger health notices and open candidate Playbook PRs")]
+    Sync {
+        #[arg(long, default_value = ".", help = "Path to target repository root")]
+        repo: PathBuf,
+
+        #[arg(long, help = "Ledger base URL (or SKER_LEDGER_URL)")]
+        ledger_url: Option<String>,
+
+        #[arg(
+            long,
+            help = "Playbook repository, such as owner/repo (or SKER_PLAYBOOK_REPO)"
+        )]
+        playbook_repo: Option<String>,
+
+        #[arg(long, help = "Report candidate updates without writing or opening PRs")]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

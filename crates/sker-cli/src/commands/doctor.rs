@@ -1,11 +1,12 @@
 use super::{bundle, find_repo};
 use anyhow::Result;
+use sker_schema::{MAX_L1_GUIDANCE_TOKENS, SkerConfig, Timestamp, count_guidance_tokens};
 use std::{fs, path::Path};
 pub fn run(path: &Path) -> Result<()> {
     let repo = find_repo(path)?;
     let mut failed = false;
-    if repo.join(".sker.yaml").exists() {
-        match sker_compiler::load_federated_sources(&repo, false) {
+    match SkerConfig::discover_and_load(&repo) {
+        Ok(Some(_)) => match sker_compiler::load_federated_sources(&repo, false) {
             Ok((_, has_fed)) => {
                 if has_fed {
                     report("federated rules & lock", Ok(()), &mut failed);
@@ -14,20 +15,25 @@ pub fn run(path: &Path) -> Result<()> {
             Err(e) => {
                 report("federated rules & lock", Err(e.to_string()), &mut failed);
             }
-        }
+        },
+        Ok(None) => {}
+        Err(error) => report(
+            "Sker configuration",
+            Err(format!("configuration discovery failed: {error}")),
+            &mut failed,
+        ),
     }
     let b = bundle(&repo);
     if let Ok(ref bundle) = b {
-        let today = super::now();
+        let now = Timestamp::now();
         for r in &bundle.rules {
-            if let Some(ref rev) = r.lifecycle.review_by {
-                let is_past = rev.as_str() < today.as_str();
-                if is_past {
-                    println!(
-                        "WARN rule '{}' review date '{}' has passed; review required",
-                        r.rule_id, rev
-                    );
-                }
+            if let Some(review_by) = r.lifecycle.review_by
+                && review_by.is_overdue_at(now)
+            {
+                println!(
+                    "WARN rule '{}' review date '{}' has passed; review required",
+                    r.rule_id, review_by
+                );
             }
         }
     }
@@ -36,7 +42,7 @@ pub fn run(path: &Path) -> Result<()> {
         b.as_ref().map(|_| ()).map_err(|e| e.to_string()),
         &mut failed,
     );
-    let max = 300usize;
+    let max = MAX_L1_GUIDANCE_TOKENS;
     let agents = super::agent::get_configured_agents(&repo);
     for agent in &agents {
         let name = agent.name().to_lowercase();
@@ -138,7 +144,7 @@ fn rules_block_health(repo: &Path, rel: &str, max: usize) -> Result<(), String> 
     let text = fs::read_to_string(&p)
         .map_err(|_| format!("{rel} missing; run `sker init` or `sker compile`"))?;
     match managed_block(&text) {
-        Some(s) if s.split_whitespace().count() <= max => Ok(()),
+        Some(s) if count_guidance_tokens(s) <= max => Ok(()),
         Some(_) => Err("managed block exceeds token limit".into()),
         None => Err("managed block missing or malformed; run `sker compile`".into()),
     }

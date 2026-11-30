@@ -1,8 +1,8 @@
-use super::{atomic_json, bundle, find_repo, load_baseline, now};
+use super::{atomic_json, bundle, find_repo, load_baseline};
 use crate::BaselineCommand;
 use anyhow::{Context, Result};
-use sker_schema::{AnalysisRequest, DiffEntry, DiffStatus};
-use std::{fs, path::Path, process::Command};
+use sker_schema::{AnalysisRequest, DiffEntry, DiffStatus, Timestamp};
+use std::{fs, path::Path};
 
 pub fn run(path: &Path, op: BaselineCommand) -> Result<()> {
     let repo = find_repo(path)?;
@@ -12,16 +12,11 @@ pub fn run(path: &Path, op: BaselineCommand) -> Result<()> {
         BaselineCommand::List => println!("{}", serde_json::to_string_pretty(&items)?),
         BaselineCommand::Freeze | BaselineCommand::Update | BaselineCommand::Prune => {
             let b = bundle(&repo)?;
-            let output = Command::new("git")
-                .current_dir(&repo)
-                .args(["ls-files", "-z"])
-                .output()?;
-            if !output.status.success() {
-                anyhow::bail!("git ls-files failed; baseline requires a repository")
-            };
+            let tracked = sker_analyzer::get_tracked_files(
+                repo.to_str().context("non-UTF8 repository path")?,
+            )?;
             let mut diff = Vec::new();
-            for raw in output.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-                let path = String::from_utf8_lossy(raw).into_owned();
+            for path in tracked {
                 let content = fs::read(repo.join(&path))
                     .with_context(|| format!("reading tracked file {path}"))?;
                 let lines = content.split(|b| *b == b'\n').count() as u32;
@@ -42,7 +37,7 @@ pub fn run(path: &Path, op: BaselineCommand) -> Result<()> {
                 head_revision: "WORKTREE".into(),
                 diff,
                 baseline: items.clone(),
-                now: now(),
+                now: Timestamp::now(),
             };
             let new_items = sker_analyzer::generate_baseline(&b, &req)?;
             match op {
@@ -70,7 +65,7 @@ pub fn run(path: &Path, op: BaselineCommand) -> Result<()> {
             }
             items.sort_by(|a, b| a.identity().cmp(&b.identity()));
             items.dedup_by(|a, b| a.identity() == b.identity());
-            fs::create_dir_all(file.parent().unwrap())?;
+            fs::create_dir_all(repo.join(".sker"))?;
             atomic_json(&file, &items)?;
             println!(
                 "wrote {} stable baseline anchors to {}",

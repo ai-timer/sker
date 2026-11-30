@@ -1,5 +1,6 @@
 use super::{atomic_json, find_repo};
 use anyhow::Result;
+use sker_schema::Timestamp;
 use std::path::Path;
 
 pub fn run(
@@ -8,13 +9,14 @@ pub fn run(
     out: Option<&Path>,
     update_lock: bool,
 ) -> Result<()> {
+    let root = find_repo(repo)?;
     let src = if let Some(pb) = playbook {
         find_repo(pb)?
     } else {
-        find_repo(repo)?
+        root.clone()
     };
 
-    let (mut sources, _has_federated) = sker_compiler::load_federated_sources(&src, update_lock)
+    let (mut sources, _has_federated) = sker_compiler::load_federated_sources(&root, update_lock)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     let local_rules = super::support::load_rules(&src)?;
@@ -52,31 +54,32 @@ pub fn run(
         format!("{}\n", b.bundle_sha256),
     )?;
     let agents = super::agent::get_configured_agents(&src);
-    let _ = sker_compiler::write_projections(&b, &src, &agents);
+    sker_compiler::write_projections(&b, &src, &agents)?;
 
     // Lifecycle warnings for rules
-    let today = super::now();
+    let now = Timestamp::now();
     for rule in &b.rules {
-        if let Some(ref rev) = rule.lifecycle.review_by {
-            let is_past = rev.as_str() < today.as_str();
-            if is_past {
-                eprintln!(
-                    "warning: rule '{}' review date {} has passed",
-                    rule.rule_id, rev
-                );
-            }
+        if let Some(review_by) = rule.lifecycle.review_by
+            && review_by.is_overdue_at(now)
+        {
+            eprintln!(
+                "warning: rule '{}' review date {} has passed",
+                rule.rule_id, review_by
+            );
         }
         if rule.lifecycle.kind == sker_schema::LifecycleKind::IncidentHotfix
             && rule
                 .lifecycle
                 .hotfix_expires_at
-                .as_deref()
-                .is_some_and(|exp| exp < today.as_str())
+                .is_some_and(|expires_at| expires_at < now)
         {
             eprintln!(
                 "warning: rule '{}' incident hotfix expired at {}",
                 rule.rule_id,
-                rule.lifecycle.hotfix_expires_at.as_deref().unwrap_or("")
+                rule.lifecycle
+                    .hotfix_expires_at
+                    .map(|value| value.to_string())
+                    .unwrap_or_default()
             );
         }
     }
