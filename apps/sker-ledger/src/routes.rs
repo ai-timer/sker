@@ -7,6 +7,11 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sker_schema::{
+    ClaimedState, EventCounters, EventLabels, GovernanceEvent, GovernanceEventType, HashDigest,
+    HealthStatus, HumanSample, HumanSampleVerdict, RuleId, RuleLifecycleSnapshot, RuleTrack,
+    SemanticVerdictState, Timestamp, Uuid,
+};
 
 use crate::{AppState, health, metrics, metrics_store};
 
@@ -56,11 +61,49 @@ async fn healthz(State(state): State<AppState>) -> Result<Json<Value>, (StatusCo
     Ok(Json(json!({"status": "ready", "database": "connected"})))
 }
 
+pub type ValidatedEvent = GovernanceEvent;
+pub type ValidatedHumanSample = HumanSample;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventInput {
+    event_id: Uuid,
+    occurred_at: Timestamp,
+    event_type: GovernanceEventType,
+    #[serde(default)]
+    rule_id: Option<RuleId>,
+    bundle_sha256: HashDigest,
+    #[serde(default)]
+    track: Option<RuleTrack>,
+    #[serde(default)]
+    state: Option<SemanticVerdictState>,
+    #[serde(default)]
+    counters: Option<EventCounters>,
+    #[serde(default)]
+    labels: Option<EventLabels>,
+    #[serde(default)]
+    lifecycles: Option<Vec<RuleLifecycleSnapshot>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HumanSampleInput {
+    sample_id: Uuid,
+    reviewer: String,
+    credential_blake3: HashDigest,
+    rule_id: RuleId,
+    claimed_state: ClaimedState,
+    verdict: HumanSampleVerdict,
+    #[serde(default)]
+    evidence_ref: Option<String>,
+    reviewed_at: Timestamp,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventBatch {
     schema_version: String,
-    events: Vec<Value>,
+    events: Vec<EventInput>,
 }
 
 #[derive(Debug, Serialize)]
@@ -102,21 +145,28 @@ async fn ingest_events(
         )
     })?;
     for event in batch.events {
-        validate_event(&event)?;
-        let id = event["event_id"].as_str().unwrap().to_owned();
+        let validated = validate_event_input(event)?;
+        let payload = serde_json::to_value(&validated).map_err(|_| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "serialization_failed",
+                "validated event could not be serialized",
+            )
+        })?;
+        let id = validated.event_id.as_str().to_owned();
         let result = sqlx::query(
             "INSERT INTO governance_events(event_id, occurred_at, event_type, rule_id, bundle_sha256, track, state, payload) \
              VALUES ($1::uuid, $2::timestamptz, $3, $4, $5, $6, $7, $8) \
              ON CONFLICT(event_id) DO NOTHING"
         )
         .bind(&id)
-        .bind(event["occurred_at"].as_str().unwrap())
-        .bind(event["event_type"].as_str().unwrap())
-        .bind(event.get("rule_id").and_then(Value::as_str))
-        .bind(event["bundle_sha256"].as_str().unwrap())
-        .bind(event.get("track").and_then(Value::as_str))
-        .bind(event.get("state").and_then(Value::as_str))
-        .bind(&event)
+        .bind(validated.occurred_at.to_string())
+        .bind(validated.event_type.as_str())
+        .bind(validated.rule_id.as_ref().map(RuleId::as_str))
+        .bind(validated.bundle_sha256.as_str())
+        .bind(validated.track.map(RuleTrack::as_str))
+        .bind(validated.state.map(SemanticVerdictState::as_str))
+        .bind(payload)
         .execute(&mut *tx)
         .await
         .map_err(|_| {
@@ -132,32 +182,36 @@ async fn ingest_events(
             duplicates.push(id)
         }
 
-        if let Some(lifecycles) = event.get("lifecycles").and_then(Value::as_array) {
-            for lc in lifecycles {
-                if let Some(rule_id) = lc.get("rule_id").and_then(Value::as_str) {
-                    let cooldown = lc
-                        .get("cooldown_hours")
-                        .and_then(Value::as_i64)
-                        .map(|v| v as i32);
-                    let hotfix_exp = lc.get("hotfix_expires_at").and_then(Value::as_str);
-                    let review_by = lc.get("review_by").and_then(Value::as_str);
-                    let _ = sqlx::query(
-                        "INSERT INTO rule_lifecycles(rule_id, cooldown_hours, hotfix_expires_at, review_by) \
-                         VALUES ($1, $2, $3::timestamptz, $4::timestamptz) \
-                         ON CONFLICT(rule_id) DO UPDATE SET \
-                           cooldown_hours = EXCLUDED.cooldown_hours, \
-                           hotfix_expires_at = EXCLUDED.hotfix_expires_at, \
-                           review_by = COALESCE(EXCLUDED.review_by, rule_lifecycles.review_by), \
-                           updated_at = now()"
-                    )
-                    .bind(rule_id)
-                    .bind(cooldown)
-                    .bind(hotfix_exp)
-                    .bind(review_by)
-                    .execute(&mut *tx)
-                    .await;
-                }
-            }
+        for lifecycle in validated.lifecycles.as_deref().unwrap_or_default() {
+            let rule_id = lifecycle.rule_id.as_str();
+            let cooldown = lifecycle
+                .cooldown_hours
+                .and_then(|value| i32::try_from(value).ok());
+            let hotfix_expires_at = lifecycle.hotfix_expires_at.map(|value| value.to_string());
+            let review_by = lifecycle.review_by.map(|value| value.to_string());
+            sqlx::query(
+                "INSERT INTO rule_lifecycles(rule_id, cooldown_hours, hotfix_expires_at, review_by) \
+                 VALUES ($1, $2, $3::timestamptz, $4::timestamptz) \
+                 ON CONFLICT(rule_id) DO UPDATE SET \
+                   cooldown_hours = EXCLUDED.cooldown_hours, \
+                   hotfix_expires_at = EXCLUDED.hotfix_expires_at, \
+                   review_by = COALESCE(EXCLUDED.review_by, rule_lifecycles.review_by), \
+                   updated_at = now()"
+            )
+            .bind(rule_id)
+            .bind(cooldown)
+            .bind(hotfix_expires_at)
+            .bind(review_by)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| {
+                eprintln!("ledger lifecycle upsert failed for rule_id={rule_id}: {err}");
+                error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "unavailable",
+                    "lifecycle upsert failed",
+                )
+            })?;
         }
     }
     tx.commit().await.map_err(|_| {
@@ -181,7 +235,7 @@ async fn ingest_events(
 #[serde(deny_unknown_fields)]
 pub struct HumanSampleBatch {
     schema_version: String,
-    samples: Vec<Value>,
+    samples: Vec<HumanSampleInput>,
 }
 
 #[derive(Debug, Serialize)]
@@ -192,86 +246,53 @@ struct HumanSampleReceiptResponse {
     superseded_sample_ids: Vec<String>,
 }
 
-pub fn validate_human_sample(sample: &Value) -> Result<(), (StatusCode, Json<Value>)> {
-    let fail = || {
-        error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_sample",
-            "sample does not conform to human sample schema",
-        )
-    };
-    let o = sample.as_object().ok_or_else(fail)?;
+pub fn validate_human_sample(
+    sample: &Value,
+) -> Result<ValidatedHumanSample, (StatusCode, Json<Value>)> {
+    let input = serde_json::from_value(sample.clone()).map_err(|_| invalid_human_sample())?;
+    validate_human_sample_input(input)
+}
 
-    // sample_id: uuid
-    let sample_id = o
-        .get("sample_id")
-        .and_then(Value::as_str)
-        .ok_or_else(fail)?;
-    if uuid_valid(sample_id).is_none() {
+fn validate_human_sample_input(
+    input: HumanSampleInput,
+) -> Result<ValidatedHumanSample, (StatusCode, Json<Value>)> {
+    let fail = invalid_human_sample;
+    if input.reviewer.trim().is_empty() || input.reviewer.len() > 256 {
         return Err(fail());
     }
-
-    // reviewer: 1..=256
-    let reviewer = o.get("reviewer").and_then(Value::as_str).ok_or_else(fail)?;
-    if reviewer.trim().is_empty() || reviewer.len() > 256 {
-        return Err(fail());
-    }
-
-    // credential_blake3: 64 hex lowercase
-    let cred = o
-        .get("credential_blake3")
-        .and_then(Value::as_str)
-        .ok_or_else(fail)?;
-    if cred.len() != 64
-        || !cred
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    if input.verdict == HumanSampleVerdict::FalseComply
+        && input
+            .evidence_ref
+            .as_ref()
+            .is_none_or(|evidence| evidence.trim().is_empty() || evidence.len() > 2000)
     {
         return Err(fail());
     }
-
-    // rule_id: 1..=128
-    let rule_id = o.get("rule_id").and_then(Value::as_str).ok_or_else(fail)?;
-    if rule_id.trim().is_empty() || rule_id.len() > 128 {
+    if input
+        .evidence_ref
+        .as_ref()
+        .is_some_and(|evidence| evidence.len() > 2000)
+    {
         return Err(fail());
     }
+    Ok(ValidatedHumanSample {
+        sample_id: input.sample_id,
+        reviewer: input.reviewer,
+        credential_blake3: input.credential_blake3,
+        rule_id: input.rule_id,
+        claimed_state: input.claimed_state,
+        verdict: input.verdict,
+        evidence_ref: input.evidence_ref,
+        reviewed_at: input.reviewed_at,
+    })
+}
 
-    // claimed_state: comply | not_triggered_in_logic
-    let claimed_state = o
-        .get("claimed_state")
-        .and_then(Value::as_str)
-        .ok_or_else(fail)?;
-    if !["comply", "not_triggered_in_logic"].contains(&claimed_state) {
-        return Err(fail());
-    }
-
-    // verdict: agree | false_comply
-    let verdict = o.get("verdict").and_then(Value::as_str).ok_or_else(fail)?;
-    if !["agree", "false_comply"].contains(&verdict) {
-        return Err(fail());
-    }
-
-    // evidence_ref: required when verdict == false_comply, minLength 1, maxLength 2000
-    if verdict == "false_comply" {
-        let ev = o
-            .get("evidence_ref")
-            .and_then(Value::as_str)
-            .ok_or_else(fail)?;
-        if ev.trim().is_empty() || ev.len() > 2000 {
-            return Err(fail());
-        }
-    }
-
-    // reviewed_at: rfc3339
-    let reviewed_at = o
-        .get("reviewed_at")
-        .and_then(Value::as_str)
-        .ok_or_else(fail)?;
-    if sqlx::types::chrono::DateTime::parse_from_rfc3339(reviewed_at).is_err() {
-        return Err(fail());
-    }
-
-    Ok(())
+fn invalid_human_sample() -> (StatusCode, Json<Value>) {
+    error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid_sample",
+        "sample does not conform to human sample schema",
+    )
 }
 
 async fn ingest_human_samples(
@@ -310,16 +331,16 @@ async fn ingest_human_samples(
     })?;
 
     for sample in batch.samples {
-        validate_human_sample(&sample)?;
+        let validated = validate_human_sample_input(sample)?;
 
-        let sample_id = sample["sample_id"].as_str().unwrap().to_owned();
-        let reviewer = sample["reviewer"].as_str().unwrap();
-        let credential_blake3 = sample["credential_blake3"].as_str().unwrap();
-        let rule_id = sample["rule_id"].as_str().unwrap();
-        let claimed_state = sample["claimed_state"].as_str().unwrap();
-        let verdict = sample["verdict"].as_str().unwrap();
-        let evidence_ref = sample.get("evidence_ref").and_then(Value::as_str);
-        let reviewed_at = sample["reviewed_at"].as_str().unwrap();
+        let sample_id = validated.sample_id.as_str().to_owned();
+        let reviewer = validated.reviewer;
+        let credential_blake3 = validated.credential_blake3.as_str();
+        let rule_id = validated.rule_id.as_str();
+        let claimed_state = validated.claimed_state.as_str();
+        let verdict = validated.verdict.as_str();
+        let evidence_ref = validated.evidence_ref.as_deref();
+        let reviewed_at = validated.reviewed_at.to_string();
 
         // Check if sample_id already exists (idempotency check)
         let existing_id: Option<String> = sqlx::query_scalar(
@@ -348,7 +369,7 @@ async fn ingest_human_samples(
         )
         .bind(credential_blake3)
         .bind(rule_id)
-        .bind(reviewer)
+        .bind(&reviewer)
         .fetch_all(&mut *tx)
         .await
         .map_err(|_| {
@@ -411,81 +432,25 @@ async fn ingest_human_samples(
     ))
 }
 
-fn uuid_valid(s: &str) -> Option<()> {
-    if s.len() == 36
-        && s.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
-    {
-        Some(())
-    } else {
-        None
-    }
+pub fn validate_event(e: &Value) -> Result<ValidatedEvent, (StatusCode, Json<Value>)> {
+    let input = serde_json::from_value(e.clone()).map_err(|_| invalid_event())?;
+    validate_event_input(input)
 }
 
-pub fn validate_event(e: &Value) -> Result<(), (StatusCode, Json<Value>)> {
-    let fail = || {
-        error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_event",
-            "event does not conform to schema",
-        )
+fn validate_event_input(input: EventInput) -> Result<ValidatedEvent, (StatusCode, Json<Value>)> {
+    let event = GovernanceEvent {
+        event_id: input.event_id,
+        occurred_at: input.occurred_at,
+        event_type: input.event_type,
+        rule_id: input.rule_id,
+        bundle_sha256: input.bundle_sha256,
+        track: input.track,
+        state: input.state,
+        counters: input.counters,
+        labels: input.labels,
+        lifecycles: input.lifecycles,
     };
-    let o = e.as_object().ok_or_else(fail)?;
-    let id = o.get("event_id").and_then(Value::as_str).ok_or_else(fail)?;
-    if uuid_valid(id).is_none() {
-        return Err(fail());
-    }
-    let at = o
-        .get("occurred_at")
-        .and_then(Value::as_str)
-        .ok_or_else(fail)?;
-    if sqlx::types::chrono::DateTime::parse_from_rfc3339(at).is_err() {
-        return Err(fail());
-    }
-    if ![
-        "consult",
-        "search",
-        "check",
-        "attest",
-        "proposal",
-        "ci_gate",
-        "replay",
-        "compile",
-        "human_sample",
-        "governance_sync",
-        "adjudication",
-    ]
-    .contains(
-        &o.get("event_type")
-            .and_then(Value::as_str)
-            .ok_or_else(fail)?,
-    ) {
-        return Err(fail());
-    }
-    let hash = o
-        .get("bundle_sha256")
-        .and_then(Value::as_str)
-        .ok_or_else(fail)?;
-    if hash.len() != 64
-        || !hash
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    {
-        return Err(fail());
-    }
-    if let Some(r) = o.get("rule_id")
-        && !r.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 128)
-    {
-        return Err(fail());
-    }
-    if let Some(s) = o.get("state")
-        && !["comply", "not_triggered_in_logic", "exempt", "escalate"]
-            .contains(&s.as_str().unwrap_or(""))
-    {
-        return Err(fail());
-    }
+    let payload = serde_json::to_value(&event).map_err(|_| invalid_event())?;
     // Free text and identity-bearing keys are rejected at every nested level.
     fn privacy(v: &Value) -> bool {
         match v {
@@ -507,14 +472,22 @@ pub fn validate_event(e: &Value) -> Result<(), (StatusCode, Json<Value>)> {
             _ => false,
         }
     }
-    if privacy(e) {
+    if privacy(&payload) {
         return Err(error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "privacy_violation",
             "event contains a prohibited source, secret, prompt, or personal identifier",
         ));
     }
-    Ok(())
+    Ok(event)
+}
+
+fn invalid_event() -> (StatusCode, Json<Value>) {
+    error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid_event",
+        "event does not conform to schema",
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -529,7 +502,7 @@ pub struct HumanSamplingQuery {
     window: Option<String>,
     from: Option<String>,
     to: Option<String>,
-    rule_id: Option<String>,
+    rule_id: Option<RuleId>,
 }
 
 async fn metrics_human_sampling(
@@ -546,7 +519,7 @@ async fn metrics_human_sampling(
     }
     let window = metrics::parse_window(q.window.as_deref(), q.from.as_deref(), q.to.as_deref())
         .map_err(|m| error(StatusCode::BAD_REQUEST, "invalid_window", m))?;
-    metrics_store::human_sampling_metrics(&state.pool, window, q.rule_id.as_deref())
+    metrics_store::human_sampling_metrics(&state.pool, window, q.rule_id.as_ref())
         .await
         .map(Json)
         .map_err(|_| {
@@ -587,7 +560,7 @@ async fn metrics_overview(
 #[derive(Debug, Deserialize)]
 pub struct HealthQuery {
     window: Option<String>,
-    status: Option<Vec<String>>,
+    status: Option<Vec<HealthStatus>>,
 }
 
 async fn rules_health(
@@ -609,23 +582,6 @@ async fn rules_health(
             "window must be 7d, 30d, or 90d",
         )
     })?;
-    if let Some(ref statuses) = q.status
-        && statuses.iter().any(|s| {
-            ![
-                "suspected_dead",
-                "noisy",
-                "lifecycle_expiring",
-                "lifecycle_expired",
-            ]
-            .contains(&s.as_str())
-        })
-    {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "invalid_status",
-            "unknown health status",
-        ));
-    }
     metrics_store::rule_health(&state.pool, window, q.status)
         .await
         .map(Json)
@@ -648,6 +604,86 @@ mod tests {
         assert!(validate_event(&good).is_ok());
         let bad = json!({"event_id":"550e8400-e29b-41d4-a716-446655440000","occurred_at":"2026-11-18T00:00:00Z","event_type":"check","bundle_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","prompt":"hello"});
         assert!(validate_event(&bad).is_err());
+    }
+
+    #[test]
+    fn event_payload_preserves_only_the_typed_contract() {
+        let event = json!({
+            "event_id": "550e8400-e29b-41d4-a716-446655440000",
+            "occurred_at": "2026-11-18T00:00:00Z",
+            "event_type": "check",
+            "rule_id": "rule.one",
+            "bundle_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "track": "deterministic",
+            "state": "comply",
+            "counters": {"consult_count": 2, "match_count": 1, "duration_ms": 3.5},
+            "labels": {"outcome": "pass", "language": "rust"},
+            "lifecycles": [{"rule_id": "rule.one", "cooldown_hours": 24}]
+        });
+        let validated = validate_event(&event).unwrap();
+        let payload = serde_json::to_value(validated).unwrap();
+        assert_eq!(payload, event);
+        assert!(payload.get("unexpected").is_none());
+    }
+
+    #[test]
+    fn rejects_unknown_event_fields_at_top_and_nested_levels() {
+        let base = json!({"event_id":"550e8400-e29b-41d4-a716-446655440000","occurred_at":"2026-11-18T00:00:00Z","event_type":"check","bundle_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"});
+        let mut top_level = base.clone();
+        top_level["unexpected"] = json!(true);
+        assert!(validate_event(&top_level).is_err());
+
+        let mut counters = base.clone();
+        counters["counters"] = json!({"match_count": 1, "unexpected": true});
+        assert!(validate_event(&counters).is_err());
+
+        let mut labels = base.clone();
+        labels["labels"] = json!({"outcome": "pass", "unexpected": true});
+        assert!(validate_event(&labels).is_err());
+
+        let mut lifecycles = base;
+        lifecycles["lifecycles"] = json!([{"rule_id": "rule.one", "unexpected": true}]);
+        assert!(validate_event(&lifecycles).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_strong_domain_values() {
+        let mut event = json!({"event_id":"550e8400-e29b-41d4-a716-446655440000","occurred_at":"2026-11-18T00:00:00Z","event_type":"check","bundle_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"});
+        event["event_id"] = json!("not-a-uuid");
+        assert!(validate_event(&event).is_err());
+        event["event_id"] = json!("550e8400-e29b-41d4-a716-446655440000");
+        event["bundle_sha256"] = json!("A".repeat(64));
+        assert!(validate_event(&event).is_err());
+        event["bundle_sha256"] = json!("a".repeat(64));
+        event["event_type"] = json!("unknown");
+        assert!(validate_event(&event).is_err());
+        event["event_type"] = json!("human_sample");
+        event["rule_id"] = json!("../rule");
+        assert!(validate_event(&event).is_err());
+
+        let mut sample = json!({
+            "sample_id": "550e8400-e29b-41d4-a716-446655440001",
+            "reviewer": "reviewer",
+            "credential_blake3": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "rule_id": "sec-sql-inject",
+            "claimed_state": "comply",
+            "verdict": "agree",
+            "reviewed_at": "2026-11-20T10:00:00Z"
+        });
+        sample["sample_id"] = json!("not-a-uuid");
+        assert!(validate_human_sample(&sample).is_err());
+        sample["sample_id"] = json!("550e8400-e29b-41d4-a716-446655440001");
+        sample["credential_blake3"] = json!("not-a-digest");
+        assert!(validate_human_sample(&sample).is_err());
+        sample["credential_blake3"] = json!("a".repeat(64));
+        sample["rule_id"] = json!("../rule");
+        assert!(validate_human_sample(&sample).is_err());
+        sample["rule_id"] = json!("sec-sql-inject");
+        sample["unexpected"] = json!(true);
+        assert!(validate_human_sample(&sample).is_err());
+        sample.as_object_mut().unwrap().remove("unexpected");
+        sample["verdict"] = json!("unknown");
+        assert!(validate_human_sample(&sample).is_err());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use crate::metrics::Window;
 use crate::metrics::human_sampling::SampleConfusionCounts;
 use serde_json::{Value, json};
+use sker_schema::{HealthStatus, RuleId};
 use sqlx::PgPool;
 
 pub async fn overview(pool: &PgPool, w: Window) -> Result<Value, sqlx::Error> {
@@ -69,13 +70,19 @@ pub async fn overview(pool: &PgPool, w: Window) -> Result<Value, sqlx::Error> {
         ),
     ];
     let mut metrics:Vec<Value>=vals.into_iter().map(|(key,n,d,s,u)|json!({"key":key,"value":if d==0.0 {Value::Null}else{json!(n/d)},"numerator":n,"denominator":d,"sample_count":s,"unit":u,"freshness":freshness,"distribution":[]})).collect();
-    let dist = json!([{"bucket":"0_30_days","rule_count":row["age_0_30"].as_i64().unwrap_or(0)},{"bucket":"31_90_days","rule_count":row["age_31_90"].as_i64().unwrap_or(0)},{"bucket":"91_180_days","rule_count":row["age_91_180"].as_i64().unwrap_or(0)},{"bucket":"over_180_days","rule_count":row["age_over_180"].as_i64().unwrap_or(0)},{"bucket":"unknown","rule_count":row["age_unknown"].as_i64().unwrap_or(0)}]);
-    let age_total = dist
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v["rule_count"].as_i64().unwrap_or(0))
-        .sum::<i64>();
+    let age_0_30 = row["age_0_30"].as_i64().unwrap_or(0);
+    let age_31_90 = row["age_31_90"].as_i64().unwrap_or(0);
+    let age_91_180 = row["age_91_180"].as_i64().unwrap_or(0);
+    let age_over_180 = row["age_over_180"].as_i64().unwrap_or(0);
+    let age_unknown = row["age_unknown"].as_i64().unwrap_or(0);
+    let age_total = age_0_30 + age_31_90 + age_91_180 + age_over_180 + age_unknown;
+    let dist = json!([
+        {"bucket": "0_30_days", "rule_count": age_0_30},
+        {"bucket": "31_90_days", "rule_count": age_31_90},
+        {"bucket": "91_180_days", "rule_count": age_91_180},
+        {"bucket": "over_180_days", "rule_count": age_over_180},
+        {"bucket": "unknown", "rule_count": age_unknown}
+    ]);
     metrics.push(json!({"key":"rule_age_distribution","value":null,"numerator":0,"denominator":age_total,"sample_count":age_total,"unit":"distribution","freshness":freshness,"distribution":dist}));
     Ok(
         json!({"window":{"from":w.from.to_rfc3339(),"to":w.to.to_rfc3339(),"label":w.label},"generated_at":sqlx::types::chrono::Utc::now().to_rfc3339(),"metrics":metrics}),
@@ -85,7 +92,7 @@ pub async fn overview(pool: &PgPool, w: Window) -> Result<Value, sqlx::Error> {
 pub async fn rule_health(
     pool: &PgPool,
     days: i64,
-    statuses: Option<Vec<String>>,
+    statuses: Option<Vec<HealthStatus>>,
 ) -> Result<Value, sqlx::Error> {
     let rows = sqlx::query_as::<
         _,
@@ -110,7 +117,11 @@ pub async fn rule_health(
     .await?;
     let notices: Vec<Value> = rows
         .into_iter()
-        .filter(|r| statuses.as_ref().is_none_or(|s| s.contains(&r.1)))
+        .filter(|r| {
+            statuses
+                .as_ref()
+                .is_none_or(|statuses| statuses.iter().any(|status| status.as_str() == r.1))
+        })
         .map(|r| {
             let mut obj = json!({
                 "rule_id": r.0,
@@ -147,12 +158,12 @@ pub async fn rule_health(
 pub async fn human_sampling_metrics(
     pool: &PgPool,
     w: Window,
-    rule_id: Option<&str>,
+    rule_id: Option<&RuleId>,
 ) -> Result<Value, sqlx::Error> {
     let row = sqlx::query_scalar::<_, Value>(include_str!("../queries/human_sampling_metrics.sql"))
         .bind(w.from)
         .bind(w.to)
-        .bind(rule_id)
+        .bind(rule_id.map(RuleId::as_str))
         .fetch_one(pool)
         .await?;
 

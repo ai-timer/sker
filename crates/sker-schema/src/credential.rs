@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{RetrievalError, RuleEntry};
+use crate::{HashDigest, RepoPath, RetrievalError, RuleEntry, RuleId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -26,10 +26,10 @@ pub enum ConsultResultStatus {
 #[serde(deny_unknown_fields)]
 pub struct ConsultTraceEntry {
     pub consult_id: String,
-    pub occurred_at: String,
-    pub query_digest: String,
-    pub paths: Vec<String>,
-    pub matched_rule_ids: Vec<String>,
+    pub occurred_at: Timestamp,
+    pub query_digest: HashDigest,
+    pub paths: Vec<RepoPath>,
+    pub matched_rule_ids: Vec<RuleId>,
     pub result_status: ConsultResultStatus,
 }
 
@@ -42,16 +42,27 @@ pub enum SemanticVerdictState {
     Escalate,
 }
 
+impl SemanticVerdictState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Comply => "comply",
+            Self::NotTriggeredInLogic => "not_triggered_in_logic",
+            Self::Exempt => "exempt",
+            Self::Escalate => "escalate",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SemanticVerdict {
-    pub rule_id: String,
+    pub rule_id: RuleId,
     pub state: SemanticVerdictState,
     pub declaration: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rationale_digest: Option<String>,
+    pub rationale_digest: Option<HashDigest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub evidence_path: Option<String>,
+    pub evidence_path: Option<RepoPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence_line: Option<u32>,
 }
@@ -60,13 +71,13 @@ pub struct SemanticVerdict {
 #[serde(deny_unknown_fields)]
 pub struct AgentCredential {
     pub schema_version: String,
-    pub bundle_sha256: String,
-    pub diff_tree_hash: String,
+    pub bundle_sha256: HashDigest,
+    pub diff_tree_hash: HashDigest,
     pub consult_trace: Vec<ConsultTraceEntry>,
     pub semantic_verdicts: Vec<SemanticVerdict>,
     pub issuer: CredentialIssuer,
-    pub created_at: String,
-    pub credential_blake3: String,
+    pub created_at: Timestamp,
+    pub credential_blake3: HashDigest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -76,8 +87,8 @@ pub struct Proposal {
     pub state: ProposalState,
     pub entry: RuleEntry,
     pub rationale: String,
-    pub based_on_bundle_sha256: Option<String>,
-    pub created_at: String,
+    pub based_on_bundle_sha256: Option<HashDigest>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -159,7 +170,7 @@ pub fn credential_blake3(credential: &AgentCredential) -> Result<String, serde_j
 #[serde(deny_unknown_fields)]
 pub struct ConsultQuery {
     pub intent: String,
-    pub paths: Vec<String>,
+    pub paths: Vec<RepoPath>,
     pub limit: Option<usize>,
     pub minimum_score: Option<f64>,
 }
@@ -167,12 +178,12 @@ pub struct ConsultQuery {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuleMatch {
-    pub rule_id: String,
+    pub rule_id: RuleId,
     pub title: String,
     pub domain: String,
     pub severity: crate::RuleSeverity,
     pub track: crate::RuleTrack,
-    pub paths: Vec<String>,
+    pub paths: Vec<RepoPath>,
     pub summary: String,
     pub score: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -184,7 +195,7 @@ pub struct RuleMatch {
 pub struct ConsultResponse {
     pub status: ConsultResultStatus,
     pub matches: Vec<RuleMatch>,
-    pub bundle_sha256: String,
+    pub bundle_sha256: HashDigest,
     pub trace: Option<ConsultTraceEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrieval_mode: Option<crate::RetrievalMode>,
@@ -195,7 +206,7 @@ pub struct ConsultResponse {
 pub struct SearchQuery {
     pub query: String,
     pub domains: Vec<String>,
-    pub paths: Vec<String>,
+    pub paths: Vec<RepoPath>,
     pub limit: Option<usize>,
 }
 
@@ -211,18 +222,16 @@ pub enum SearchStatus {
 pub struct SearchResponse {
     pub status: SearchStatus,
     pub rules: Vec<RuleEntry>,
-    pub bundle_sha256: String,
+    pub bundle_sha256: HashDigest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrieval_mode: Option<crate::RetrievalMode>,
 }
 
-pub fn validate_query_paths(paths: &[String]) -> Result<(), RetrievalError> {
+pub fn validate_query_paths<T: AsRef<str>>(paths: &[T]) -> Result<(), RetrievalError> {
     for path in paths {
-        if path.starts_with('/') || path.split('/').any(|part| part == "..") {
-            return Err(RetrievalError::InvalidQuery {
-                detail: format!("path must be repository-relative: {path}"),
-            });
-        }
+        RepoPath::new(path.as_ref()).map_err(|error| RetrievalError::InvalidQuery {
+            detail: format!("path must be repository-relative: {error}"),
+        })?;
     }
     Ok(())
 }

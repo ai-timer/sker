@@ -1,9 +1,12 @@
 use core::ops::ControlFlow;
+use sker_schema::AnalysisError;
 use sqlparser::ast::{
-    BinaryOperator, Expr, Query, Select, SelectItem, Spanned, Statement, Visit, Visitor,
+    BinaryOperator, Expr, LimitClause, Query, Select, SelectItem, Spanned, Statement,
+    Value as SqlValue, ValueWithSpan, Visit, Visitor,
 };
 use sqlparser::dialect::{AnsiDialect, GenericDialect, MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqlDialect {
@@ -56,6 +59,61 @@ pub fn parse_sql_auto(sql: &str) -> Result<Vec<Statement>, String> {
     Err("Failed to parse SQL with any supported dialect (Generic, PostgreSql, MySql, Ansi)".into())
 }
 
+fn check_deadline(deadline: Option<Instant>) -> Result<(), AnalysisError> {
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err(AnalysisError::RuleEvaluation {
+            rule_id: "<sql>".into(),
+            detail: "analysis deadline exceeded".into(),
+        });
+    }
+    Ok(())
+}
+
+fn parse_sql_auto_deadline(
+    sql: &str,
+    deadline: Option<Instant>,
+) -> Result<Option<Vec<Statement>>, AnalysisError> {
+    for dialect in [
+        SqlDialect::Generic,
+        SqlDialect::PostgreSql,
+        SqlDialect::MySql,
+        SqlDialect::Ansi,
+    ] {
+        check_deadline(deadline)?;
+        if let Ok(stmts) = parse_sql_with_dialect(sql, dialect) {
+            return Ok(Some(stmts));
+        }
+    }
+    check_deadline(deadline)?;
+    Ok(None)
+}
+
+fn is_finite_row_bound(expr: &Expr) -> bool {
+    match expr {
+        Expr::Value(ValueWithSpan {
+            value: SqlValue::Number(number, false),
+            ..
+        }) => number.parse::<u64>().is_ok(),
+        _ => false,
+    }
+}
+
+pub(crate) fn query_is_bounded(query: &Query) -> bool {
+    let has_limit = match &query.limit_clause {
+        Some(LimitClause::LimitOffset { limit, .. }) => {
+            limit.as_ref().is_some_and(is_finite_row_bound)
+        }
+        Some(LimitClause::OffsetCommaLimit { limit, .. }) => is_finite_row_bound(limit),
+        None => false,
+    };
+    has_limit
+        || query
+            .fetch
+            .as_ref()
+            .and_then(|fetch| fetch.quantity.as_ref())
+            .is_some_and(is_finite_row_bound)
+}
+
 /// Computes statement line numbers using AST `Spanned` trait with robust fallback.
 pub fn statement_lines(sql: &str, stmt: &Statement, cursor: &mut usize) -> (u32, u32) {
     let span = stmt.span();
@@ -95,6 +153,8 @@ pub struct AstRuleVisitor<'a> {
     pub pattern_substr: Option<&'a str>,
     pub current_statement_sql: String,
     pub current_stmt_lines: (u32, u32),
+    deadline: Option<Instant>,
+    timed_out: bool,
 }
 
 impl<'a> AstRuleVisitor<'a> {
@@ -109,7 +169,25 @@ impl<'a> AstRuleVisitor<'a> {
             pattern_substr: None,
             current_statement_sql: String::new(),
             current_stmt_lines: (1, 1),
+            deadline: None,
+            timed_out: false,
         }
+    }
+
+    pub(crate) fn with_deadline(mut self, deadline: Option<Instant>) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
+    fn check_deadline(&mut self) -> ControlFlow<()> {
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.timed_out = true;
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
     }
 }
 
@@ -135,6 +213,7 @@ impl<'a> Visitor for AstRuleVisitor<'a> {
     type Break = ();
 
     fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<()> {
+        self.check_deadline()?;
         let stmt_str = statement.to_string();
         self.current_statement_sql = stmt_str.clone();
 
@@ -183,7 +262,8 @@ impl<'a> Visitor for AstRuleVisitor<'a> {
     }
 
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
-        if self.check_unbounded_select && query.limit_clause.is_none() && query.fetch.is_none() {
+        self.check_deadline()?;
+        if self.check_unbounded_select && !query_is_bounded(query) {
             let stmt_str = query.to_string();
             self.violations.push(SqlViolation {
                 start_line: self.current_stmt_lines.0,
@@ -196,6 +276,7 @@ impl<'a> Visitor for AstRuleVisitor<'a> {
     }
 
     fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<()> {
+        self.check_deadline()?;
         if self.check_wildcard_select {
             let has_wildcard = select.projection.iter().any(|item| {
                 matches!(
@@ -217,6 +298,7 @@ impl<'a> Visitor for AstRuleVisitor<'a> {
     }
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        self.check_deadline()?;
         if let Expr::Function(func) = expr {
             let func_name = func.name.to_string().to_uppercase();
             for dang in &self.dangerous_functions {
@@ -251,12 +333,21 @@ impl<'a> Visitor for AstRuleVisitor<'a> {
 
 /// Checks SQL source against a pattern or detector YAML configuration.
 pub fn check_sql_rules(sql: &str, pattern: &str, detector_yaml: Option<&str>) -> Vec<SqlViolation> {
-    let statements = match parse_sql_auto(sql) {
-        Ok(s) => s,
-        Err(_) => return Vec::new(),
+    check_sql_rules_with_deadline(sql, pattern, detector_yaml, None).unwrap_or_default()
+}
+
+pub(crate) fn check_sql_rules_with_deadline(
+    sql: &str,
+    pattern: &str,
+    detector_yaml: Option<&str>,
+    deadline: Option<Instant>,
+) -> Result<Vec<SqlViolation>, AnalysisError> {
+    check_deadline(deadline)?;
+    let Some(statements) = parse_sql_auto_deadline(sql, deadline)? else {
+        return Ok(Vec::new());
     };
 
-    let mut visitor = AstRuleVisitor::new();
+    let mut visitor = AstRuleVisitor::new().with_deadline(deadline);
 
     let pat_upper = pattern.to_uppercase();
     let yaml_upper = detector_yaml.unwrap_or("").to_uppercase();
@@ -304,15 +395,23 @@ pub fn check_sql_rules(sql: &str, pattern: &str, detector_yaml: Option<&str>) ->
 
     let mut cursor = 0;
     for stmt in &statements {
+        check_deadline(deadline)?;
         visitor.current_stmt_lines = statement_lines(sql, stmt, &mut cursor);
         let _ = stmt.visit(&mut visitor);
+        if visitor.timed_out {
+            return Err(AnalysisError::RuleEvaluation {
+                rule_id: "<sql>".into(),
+                detail: "analysis deadline exceeded".into(),
+            });
+        }
     }
+    check_deadline(deadline)?;
 
     visitor.violations.dedup_by(|a, b| {
         a.start_line == b.start_line && a.message == b.message && a.statement == b.statement
     });
 
-    visitor.violations
+    Ok(visitor.violations)
 }
 
 #[cfg(test)]
@@ -356,6 +455,48 @@ SELECT * FROM temp_logs LIMIT 1;
         let compliant_sql = "SELECT id, email FROM accounts LIMIT 50;";
         let clean = check_sql_rules(compliant_sql, "unbounded query limit", None);
         assert!(clean.is_empty());
+    }
+
+    #[test]
+    fn test_unbounded_limit_and_fetch_forms_are_rejected() {
+        for sql in [
+            "SELECT id FROM accounts LIMIT ALL;",
+            "SELECT id FROM accounts LIMIT NULL;",
+            "SELECT id FROM accounts LIMIT @page_size;",
+            "SELECT id FROM accounts FETCH FIRST ROWS ONLY;",
+            "SELECT id FROM accounts FETCH FIRST NULL ROWS ONLY;",
+            "SELECT id FROM accounts FETCH FIRST @page_size ROWS ONLY;",
+        ] {
+            assert!(parse_sql_auto(sql).is_ok(), "fixture must parse: {sql}");
+            let violations = check_sql_rules(sql, "unbounded query limit", None);
+            assert_eq!(violations.len(), 1, "unbounded SQL accepted: {sql}");
+        }
+
+        for sql in [
+            "SELECT id FROM accounts LIMIT 0;",
+            "SELECT id FROM accounts LIMIT 50;",
+            "SELECT id FROM accounts LIMIT 5, 50;",
+            "SELECT id FROM accounts FETCH FIRST 10 ROWS ONLY;",
+            "SELECT id FROM accounts FETCH FIRST 10 PERCENT ROWS WITH TIES;",
+        ] {
+            assert!(parse_sql_auto(sql).is_ok(), "fixture must parse: {sql}");
+            assert!(
+                check_sql_rules(sql, "unbounded query limit", None).is_empty(),
+                "bounded SQL rejected: {sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_sql_deadline_degrades_before_parsing() {
+        let error = check_sql_rules_with_deadline(
+            "SELECT id FROM accounts;",
+            "unbounded query limit",
+            None,
+            Some(Instant::now()),
+        )
+        .expect_err("expired deadline must interrupt SQL checking");
+        assert!(crate::rules::is_deadline_exceeded(&error));
     }
 
     #[test]

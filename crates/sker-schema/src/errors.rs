@@ -94,6 +94,8 @@ pub enum CaptureError {
     RegressionFailed { rule_id: String, fixture_id: String },
     #[error("schema invalid: {detail}")]
     SchemaInvalid { detail: String },
+    #[error("capture I/O error: {detail}")]
+    Io { detail: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

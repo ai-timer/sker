@@ -11,18 +11,18 @@ use rmcp::{
         tool::ToolRouter,
         wrapper::{Json, Parameters},
     },
-    model::{JsonObject, ServerConfig},
+    model::ServerConfig,
     tool, tool_handler, tool_router,
 };
 use serde_json::{Value, json};
 use sker_retriever::TantivyRetriever;
 use sker_schema::{
-    CaptureInput, CaptureReport, CaptureStatus, ConsultQuery, ConsultResultStatus, IntentRetriever,
+    CaptureEngine, CaptureInput, ConsultQuery, ConsultResultStatus, HashDigest, IntentRetriever,
     RuleBundle,
 };
 use std::sync::Arc;
 
-use crate::tools::{ConsultArgs, SearchArgs};
+use crate::tools::{ConsultArgs, SearchArgs, contract_schema};
 
 pub const READONLY_TOOLS: &[&str] = &["sker_consult", "sker_search", "sker_capture_preview"];
 pub const WRITE_TOOLS: &[&str] = &["sker_attest", "sker_propose", "sker_capture"];
@@ -30,6 +30,7 @@ pub const WRITE_TOOLS: &[&str] = &["sker_attest", "sker_propose", "sker_capture"
 /// Read-only MCP Server exposed over HTTP. Strictly registers only read-only tools.
 pub struct SkerReadOnlyServer {
     bundle: Arc<RuleBundle>,
+    capture_engine: Option<Arc<dyn CaptureEngine>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -37,17 +38,23 @@ impl SkerReadOnlyServer {
     pub fn new(bundle: Arc<RuleBundle>) -> Self {
         Self {
             bundle,
+            capture_engine: None,
             tool_router: Self::tool_router(),
         }
+    }
+
+    pub fn with_capture_engine(mut self, engine: Arc<dyn CaptureEngine>) -> Self {
+        self.capture_engine = Some(engine);
+        self
     }
 
     pub fn tool_definitions() -> Vec<rmcp::model::Tool> {
         Self::tool_router().list_all()
     }
 
-    fn check_bundle(&self, requested: Option<String>) -> Result<(), ErrorData> {
+    fn check_bundle(&self, requested: Option<HashDigest>) -> Result<(), ErrorData> {
         if let Some(actual) = requested
-            && actual != self.bundle.bundle_sha256
+            && actual.as_str() != self.bundle.bundle_sha256
         {
             return Err(ErrorData::invalid_params(
                 "bundle_sha256 does not match active bundle",
@@ -56,27 +63,6 @@ impl SkerReadOnlyServer {
         }
         Ok(())
     }
-}
-
-fn contract_schema(tool_name: &str, schema_kind: &str) -> Arc<JsonObject> {
-    let contract: Value = serde_json::from_str(include_str!(
-        "../../../../specs/003-sker-v0.2/contracts/mcp-tools.json"
-    ))
-    .or_else(|_| {
-        serde_json::from_str(include_str!(
-            "../../../../specs/002-sker-release-preview/contracts/mcp-tools.json"
-        ))
-    })
-    .expect("checked-in MCP contract is valid JSON");
-
-    let schema = contract["tools"]
-        .as_array()
-        .and_then(|tools| tools.iter().find(|tool| tool["name"] == tool_name))
-        .and_then(|tool| tool.get(schema_kind))
-        .and_then(Value::as_object)
-        .expect("contract defines tool schema")
-        .clone();
-    Arc::new(schema)
 }
 
 #[tool_router]
@@ -128,16 +114,15 @@ impl SkerReadOnlyServer {
         &self,
         Parameters(input): Parameters<CaptureInput>,
     ) -> Result<Json<Value>, ErrorData> {
-        // Pure-computation preview: validate and construct preview candidate without disk writes
-        let report = CaptureReport {
-            status: CaptureStatus::PendingCreated,
-            entry: None,
-            fixture_results: vec![],
-            reason: format!(
-                "Preview computation completed for language {:?} and intent '{}'",
-                input.language, input.intent
-            ),
+        let Some(engine) = &self.capture_engine else {
+            return Err(ErrorData::internal_error(
+                "capture engine is not configured",
+                None,
+            ));
         };
+        let report = engine
+            .capture_preview(&self.bundle, &input)
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(Json(serde_json::to_value(report).map_err(|e| {
             ErrorData::internal_error(e.to_string(), None)
         })?))
@@ -179,19 +164,22 @@ pub async fn write_tool_guard_middleware(
 }
 
 fn is_write_tool_call(val: &Value) -> bool {
-    let method = val.get("method").and_then(Value::as_str);
-    if method == Some("tools/call") {
-        let tool_name = val
-            .get("params")
-            .and_then(|p| p.get("name"))
-            .and_then(Value::as_str);
-        if let Some(name) = tool_name
-            && WRITE_TOOLS.iter().any(|&wt| wt.eq_ignore_ascii_case(name))
-        {
-            return true;
+    match val {
+        Value::Array(items) => items.iter().any(is_write_tool_call),
+        Value::Object(_) => {
+            let method = val.get("method").and_then(Value::as_str);
+            if method == Some("tools/call")
+                && let Some(name) = val
+                    .get("params")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+            {
+                return WRITE_TOOLS.iter().any(|&wt| wt.eq_ignore_ascii_case(name));
+            }
+            false
         }
+        _ => false,
     }
-    false
 }
 
 #[cfg(test)]
@@ -213,7 +201,7 @@ mod tests {
             sources: vec![lock],
             rules: vec![],
             metadata: BundleMetadata {
-                created_at: "2026-11-25T00:00:00Z".into(),
+                created_at: "2026-11-25T00:00:00Z".parse().unwrap(),
                 compiler_version: "test".into(),
             },
         })
@@ -271,5 +259,18 @@ mod tests {
             "params": { "name": "sker_capture" }
         });
         assert!(is_write_tool_call(&capture_call));
+
+        let batch_with_write = json!([consult_call, attest_call]);
+        assert!(is_write_tool_call(&batch_with_write));
+
+        let batch_readonly = json!([
+            consult_call,
+            {
+                "jsonrpc": "2.0",
+                "method": "tools/call",
+                "params": { "name": "sker_search" }
+            }
+        ]);
+        assert!(!is_write_tool_call(&batch_readonly));
     }
 }

@@ -110,6 +110,7 @@ mod frozen_contract_v02 {
             &self,
             bundle: &RuleBundle,
             input: &CaptureInput,
+            repo_root: &std::path::Path,
         ) -> Result<CaptureReport, CaptureError>;
 
         /// Pure computation preview: identical inference and regression, but no
@@ -273,7 +274,7 @@ impl RemotePlaybookSync for MockSync {
             ref_name: source.ref_name.clone(),
             archive_sha256: "0".repeat(64),
             content_sha256: "1".repeat(64),
-            fetched_at: "2026-11-24T00:00:00Z".into(),
+            fetched_at: "2026-11-24T00:00:00Z".parse().unwrap(),
         })
     }
     fn prune_cache(&self) -> Result<Vec<String>, SyncError> {
@@ -299,6 +300,7 @@ impl CaptureEngine for MockCapture {
         &self,
         _bundle: &RuleBundle,
         _input: &CaptureInput,
+        _repo_root: &std::path::Path,
     ) -> Result<CaptureReport, CaptureError> {
         Ok(CaptureReport {
             status: CaptureStatus::PendingCreated,
@@ -313,7 +315,7 @@ impl CaptureEngine for MockCapture {
         _input: &CaptureInput,
     ) -> Result<CaptureReport, CaptureError> {
         Ok(CaptureReport {
-            status: CaptureStatus::Accepted,
+            status: CaptureStatus::PreviewOnly,
             entry: None,
             fixture_results: vec![],
             reason: "preview".into(),
@@ -326,8 +328,9 @@ impl frozen_contract_v02::CaptureEngine for MockCapture {
         &self,
         bundle: &RuleBundle,
         input: &CaptureInput,
+        repo_root: &std::path::Path,
     ) -> Result<CaptureReport, CaptureError> {
-        <Self as CaptureEngine>::capture(self, bundle, input)
+        <Self as CaptureEngine>::capture(self, bundle, input, repo_root)
     }
     fn capture_preview(
         &self,
@@ -491,9 +494,24 @@ impl frozen_contract_v02::HumanSampleSink for MockHumanSink {
     ) -> Result<frozen_contract_v02::HumanSampleReceipt, HumanSampleError> {
         let receipt = <Self as HumanSampleSink>::ingest(self, samples)?;
         Ok(frozen_contract_v02::HumanSampleReceipt {
-            accepted_sample_ids: receipt.accepted_sample_ids,
-            duplicate_sample_ids: receipt.duplicate_sample_ids,
-            superseded_sample_ids: receipt.superseded_sample_ids,
+            accepted_sample_ids: receipt
+                .accepted_sample_ids
+                .iter()
+                .map(Uuid::as_str)
+                .map(str::to_owned)
+                .collect(),
+            duplicate_sample_ids: receipt
+                .duplicate_sample_ids
+                .iter()
+                .map(Uuid::as_str)
+                .map(str::to_owned)
+                .collect(),
+            superseded_sample_ids: receipt
+                .superseded_sample_ids
+                .iter()
+                .map(Uuid::as_str)
+                .map(str::to_owned)
+                .collect(),
         })
     }
 }
@@ -580,7 +598,7 @@ fn test_adjudication_and_human_sample() {
         head_sha: "a".repeat(40),
         pr_number: 42,
         comment_id: 999,
-        approved_at: "2026-11-24T00:00:00Z".into(),
+        approved_at: "2026-11-24T00:00:00Z".parse().unwrap(),
         action: Some(AdjudicationAction::Approve),
         validity: Some(AdjudicationValidity::Valid),
     };
@@ -589,14 +607,14 @@ fn test_adjudication_and_human_sample() {
     assert_eq!(adj, de);
 
     let sample = HumanSample {
-        sample_id: "550e8400-e29b-41d4-a716-446655440000".into(),
+        sample_id: Uuid::new("550e8400-e29b-41d4-a716-446655440000").unwrap(),
         reviewer: "auditor".into(),
-        credential_blake3: "b".repeat(64),
-        rule_id: "SEC-001".into(),
+        credential_blake3: HashDigest::new("b".repeat(64)).unwrap(),
+        rule_id: RuleId::new("SEC-001").unwrap(),
         claimed_state: ClaimedState::Comply,
         verdict: HumanSampleVerdict::FalseComply,
         evidence_ref: Some("PR comment".into()),
-        reviewed_at: "2026-11-24T00:00:00Z".into(),
+        reviewed_at: "2026-11-24T00:00:00Z".parse().unwrap(),
     };
     let json = serde_json::to_string(&sample).unwrap();
     let de: HumanSample = serde_json::from_str(&json).unwrap();
@@ -606,19 +624,19 @@ fn test_adjudication_and_human_sample() {
 #[test]
 fn test_health_snapshot_extension() {
     let notice = HealthNotice {
-        rule_id: "SEC-001".into(),
+        rule_id: RuleId::new("SEC-001").unwrap(),
         status: HealthStatus::Noisy,
         sample_count: 50,
         noise_rate: Some(0.8),
-        last_hit_at: Some("2026-11-24T00:00:00Z".into()),
+        last_hit_at: Some("2026-11-24T00:00:00Z".parse().unwrap()),
         expires_at: None,
-        first_detected_at: "2026-11-01T00:00:00Z".into(),
+        first_detected_at: "2026-11-01T00:00:00Z".parse().unwrap(),
         message: "Rule has high noise rate".into(),
         action: HealthAction::Review,
         consecutive_noisy_windows: Some(3),
-        review_by: Some("2026-12-01T00:00:00Z".into()),
+        review_by: Some("2026-12-01".parse().unwrap()),
         days_since_last_hit: Some(10),
-        activated_at: Some("2026-05-01T00:00:00Z".into()),
+        activated_at: Some("2026-05-01T00:00:00Z".parse().unwrap()),
     };
     let json = serde_json::to_string(&notice).unwrap();
     let de: HealthSnapshot = serde_json::from_str(&json).unwrap();

@@ -7,7 +7,7 @@ pub struct FastMicroChecker;
 
 impl MicroChecker for FastMicroChecker {
     fn check_file(&self, bundle: &RuleBundle, request: &MicroCheckRequest) -> MicroCheckResult {
-        runner::run_microcheck(bundle, request, false)
+        runner::run_microcheck(bundle, request)
     }
 }
 
@@ -42,11 +42,10 @@ mod tests {
                 description: "drop statement".into(),
                 pattern: "DROP TABLE".into(),
                 detector: None,
-                ast_rule: None,
                 engine: Some(sker_schema::ParserEngine::Sqlparser),
             }],
             detector: None,
-            ast_rule: None,
+
             detector_content: None,
             exemptions: vec![],
             overrides: vec![],
@@ -72,7 +71,7 @@ mod tests {
             sources: vec![],
             rules: vec![rule],
             metadata: sker_schema::BundleMetadata {
-                created_at: "2026-11-24T20:00:00Z".into(),
+                created_at: "2026-11-24T20:00:00Z".parse().unwrap(),
                 compiler_version: "0.2.0".into(),
             },
         };
@@ -81,6 +80,7 @@ mod tests {
             tool_name: "write_file".into(),
             file_path: "migrations/001.sql".into(),
             content: Some("DROP TABLE users;".into()),
+            repo_root: None,
         };
 
         let res = checker.check_file(&bundle, &req);
@@ -96,6 +96,7 @@ mod tests {
             tool_name: "write_file".into(),
             file_path: "migrations/001.sql".into(),
             content: Some("SELECT id FROM users LIMIT 10;".into()),
+            repo_root: None,
         };
         let safe_res = checker.check_file(&bundle, &safe_req);
         assert_eq!(safe_res.verdict, MicroCheckVerdict::Pass);

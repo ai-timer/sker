@@ -45,10 +45,11 @@ impl CaptureEngine for RuleCapturer {
         &self,
         bundle: &RuleBundle,
         input: &CaptureInput,
+        repo_root: &Path,
     ) -> Result<CaptureReport, CaptureError> {
-        let report = self.capture_preview(bundle, input)?;
+        let mut report = self.capture_preview(bundle, input)?;
 
-        if let (CaptureStatus::PendingCreated, Some(entry)) = (report.status, &report.entry) {
+        if let (CaptureStatus::PreviewOnly, Some(entry)) = (report.status, &report.entry) {
             let digest = blake3::hash(format!("{}:{}", entry.rule_id, input.snippet).as_bytes())
                 .to_hex()
                 .to_string();
@@ -58,16 +59,27 @@ impl CaptureEngine for RuleCapturer {
                 proposal_id: proposal_id.clone(),
                 state: ProposalState::Pending,
                 entry: entry.clone(),
-                created_at: "2026-11-24T20:00:00Z".into(),
+                created_at: sker_schema::Timestamp::now(),
             };
 
-            let proposals_dir = Path::new(".sker/proposals");
-            if let Ok(()) = fs::create_dir_all(proposals_dir) {
-                let file_path = proposals_dir.join(format!("{proposal_id}.json"));
-                if let Ok(json) = serde_json::to_string_pretty(&proposal) {
-                    let _ = fs::write(file_path, json);
-                }
-            }
+            let proposals_dir = repo_root.join(".sker/proposals");
+            fs::create_dir_all(&proposals_dir).map_err(|e| CaptureError::Io {
+                detail: format!("creating {}: {e}", proposals_dir.display()),
+            })?;
+            let file_path = proposals_dir.join(format!("{proposal_id}.json"));
+            let json = serde_json::to_string_pretty(&proposal).map_err(|e| CaptureError::Io {
+                detail: format!("serializing proposal {proposal_id}: {e}"),
+            })?;
+            fs::write(&file_path, json).map_err(|e| CaptureError::Io {
+                detail: format!("writing {}: {e}", file_path.display()),
+            })?;
+
+            report.status = CaptureStatus::PendingCreated;
+            report.reason = format!(
+                "Proposal {} written to {}",
+                proposal_id,
+                file_path.display()
+            );
         }
 
         Ok(report)
@@ -87,14 +99,14 @@ mod tests {
             sources: vec![],
             rules: vec![],
             metadata: BundleMetadata {
-                created_at: "2026-11-24T20:00:00Z".into(),
+                created_at: "2026-11-24T20:00:00Z".parse().unwrap(),
                 compiler_version: "0.2.0".into(),
             },
         }
     }
 
     #[test]
-    fn test_capture_preview_pending_created() {
+    fn test_capture_preview_returns_preview_only() {
         let capturer = RuleCapturer;
         let bundle = test_bundle();
         let input = CaptureInput {
@@ -110,7 +122,7 @@ mod tests {
         let report = capturer
             .capture_preview(&bundle, &input)
             .expect("capture_preview");
-        assert_eq!(report.status, CaptureStatus::PendingCreated);
+        assert_eq!(report.status, CaptureStatus::PreviewOnly);
         assert!(report.entry.is_some());
         let entry = report.entry.unwrap();
         assert_eq!(entry.track, sker_schema::RuleTrack::Deterministic);

@@ -118,11 +118,9 @@ pub fn synthesize_and_verify(
             description: input.intent.clone(),
             pattern: pat_info.pattern.clone(),
             detector: pat_info.detector_yaml.clone(),
-            ast_rule: None,
             engine: Some(pat_info.engine),
         }],
         detector: pat_info.detector_yaml.clone(),
-        ast_rule: None,
         detector_content: pat_info.detector_yaml.clone(),
         exemptions: vec![],
         overrides: vec![],
@@ -160,8 +158,15 @@ pub fn synthesize_and_verify(
 
     // In-memory bidirectional regression test
     let sources = vec![];
-    let digest = compute_bundle_sha256(&sources, std::slice::from_ref(&entry))
-        .unwrap_or_else(|_| "0".repeat(64));
+    let digest = compute_bundle_sha256(&sources, std::slice::from_ref(&entry)).map_err(|e| {
+        CaptureError::SchemaInvalid {
+            detail: format!("computing bundle digest: {e}"),
+        }
+    })?;
+    let now = sker_schema::Timestamp::now();
+    let repo_root = std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "/".into());
     let bundle = RuleBundle {
         schema_version: "sker.bundle/v1".into(),
         bundle_id: digest.clone(),
@@ -169,7 +174,7 @@ pub fn synthesize_and_verify(
         sources,
         rules: vec![entry.clone()],
         metadata: BundleMetadata {
-            created_at: "2026-11-24T20:00:00Z".into(),
+            created_at: now,
             compiler_version: "0.2.0".into(),
         },
     };
@@ -189,12 +194,12 @@ pub fn synthesize_and_verify(
         modified_lines: vec![],
     };
     let pos_req = AnalysisRequest {
-        repository_root: ".".into(),
+        repository_root: repo_root.clone(),
         base_revision: "base".into(),
         head_revision: "head".into(),
         diff: vec![pos_diff],
         baseline: vec![],
-        now: "2026-11-24T20:00:00Z".into(),
+        now,
     };
     let pos_report =
         crate::rules::analyze(&bundle, &pos_req).map_err(|_| CaptureError::RegressionFailed {
@@ -232,12 +237,12 @@ pub fn synthesize_and_verify(
         modified_lines: vec![],
     };
     let neg_req = AnalysisRequest {
-        repository_root: ".".into(),
+        repository_root: repo_root,
         base_revision: "base".into(),
         head_revision: "head".into(),
         diff: vec![neg_diff],
         baseline: vec![],
-        now: "2026-11-24T20:00:00Z".into(),
+        now,
     };
     let neg_report =
         crate::rules::analyze(&bundle, &neg_req).map_err(|_| CaptureError::RegressionFailed {
@@ -269,7 +274,7 @@ pub fn synthesize_and_verify(
     }
 
     Ok(CaptureReport {
-        status: CaptureStatus::PendingCreated,
+        status: CaptureStatus::PreviewOnly,
         entry: Some(entry),
         fixture_results: vec![pos_result, neg_result],
         reason: "Proposal generated and verified by in-memory regression testing".into(),
@@ -295,7 +300,7 @@ mod tests {
         };
         let pattern_info = generalize_pattern(&input).expect("generalize");
         let report = synthesize_and_verify(&input, &pattern_info).expect("synthesize");
-        assert_eq!(report.status, CaptureStatus::PendingCreated);
+        assert_eq!(report.status, CaptureStatus::PreviewOnly);
         assert!(report.entry.is_some());
         assert_eq!(report.fixture_results.len(), 2);
         assert!(report.fixture_results[0].passed);
@@ -315,7 +320,7 @@ mod tests {
         };
         let pattern_info = generalize_pattern(&input).expect("generalize");
         let report = synthesize_and_verify(&input, &pattern_info).expect("synthesize");
-        assert_eq!(report.status, CaptureStatus::PendingCreated);
+        assert_eq!(report.status, CaptureStatus::PreviewOnly);
         assert!(report.entry.is_some());
         assert!(report.fixture_results.iter().all(|r| r.passed));
     }

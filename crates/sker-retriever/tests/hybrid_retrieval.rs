@@ -3,9 +3,9 @@ use sker_retriever::{
     model_store::compute_sha256,
 };
 use sker_schema::{
-    BundleMetadata, ConsultQuery, IntentRetriever, ModelStatus, RecallTrack, RetrievalMode,
-    RuleBundle, RuleEntry, RuleSourceKind, SearchQuery, SourceLock, VectorModelStore,
-    compute_bundle_sha256,
+    BundleMetadata, ConsultQuery, IntentRetriever, ModelStatus, RecallTrack, RepoPath,
+    RetrievalMode, RuleBundle, RuleEntry, RuleSourceKind, SearchQuery, SourceLock,
+    VectorModelStore, compute_bundle_sha256,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -38,7 +38,7 @@ fn create_sample_bundle() -> RuleBundle {
         sources: vec![lock],
         rules,
         metadata: BundleMetadata {
-            created_at: "2026-11-25T00:00:00Z".into(),
+            created_at: "2026-11-25T00:00:00Z".parse().unwrap(),
             compiler_version: "test".into(),
         },
     }
@@ -92,7 +92,7 @@ fn test_un_downloaded_model_falls_back_to_pure_bm25_smoothly() {
             &bundle,
             &ConsultQuery {
                 intent: "fmt printf".into(),
-                paths: vec!["services/api/main.go".into()],
+                paths: vec![RepoPath::new("services/api/main.go").unwrap()],
                 limit: Some(10),
                 minimum_score: None,
             },
@@ -133,7 +133,7 @@ fn test_corrupt_model_falls_back_to_pure_bm25_with_one_time_notice() {
             &bundle,
             &ConsultQuery {
                 intent: "fmt printf".into(),
-                paths: vec!["services/api/main.go".into()],
+                paths: vec![RepoPath::new("services/api/main.go").unwrap()],
                 limit: Some(10),
                 minimum_score: None,
             },
@@ -211,7 +211,7 @@ fn test_ready_model_executes_hybrid_retrieval_with_rrf() {
             &bundle,
             &ConsultQuery {
                 intent: "login authentication".into(),
-                paths: vec!["services/api/main.go".into()],
+                paths: vec![RepoPath::new("services/api/main.go").unwrap()],
                 limit: Some(10),
                 minimum_score: Some(0.001),
             },
@@ -228,7 +228,7 @@ fn test_ready_model_executes_hybrid_retrieval_with_rrf() {
             &bundle,
             &SearchQuery {
                 query: "fmt printf".into(),
-                paths: vec!["services/api/main.go".into()],
+                paths: vec![RepoPath::new("services/api/main.go").unwrap()],
                 domains: vec![],
                 limit: Some(10),
             },

@@ -1,6 +1,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::Timestamp;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AdjudicationAction {
@@ -33,7 +35,7 @@ pub struct EscalateAdjudication {
     pub head_sha: String,
     pub pr_number: u64,
     pub comment_id: u64,
-    pub approved_at: String,
+    pub approved_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<AdjudicationAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

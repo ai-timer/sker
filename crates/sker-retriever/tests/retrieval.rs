@@ -1,7 +1,7 @@
 use sker_retriever::TantivyRetriever;
 use sker_schema::{
-    BundleMetadata, ConsultQuery, IntentRetriever, RuleBundle, RuleSourceKind, SourceLock,
-    compute_bundle_sha256,
+    BundleMetadata, ConsultQuery, IntentRetriever, RepoPath, RuleBundle, RuleSourceKind,
+    SourceLock, compute_bundle_sha256,
 };
 
 fn bundle(rule_count: usize) -> RuleBundle {
@@ -29,7 +29,7 @@ fn bundle(rule_count: usize) -> RuleBundle {
         sources: vec![lock],
         rules,
         metadata: BundleMetadata {
-            created_at: "2026-11-18T00:00:00Z".into(),
+            created_at: "2026-11-18T00:00:00Z".parse().unwrap(),
             compiler_version: "test".into(),
         },
     }
@@ -44,14 +44,14 @@ fn consult_ranks_synonyms_scopes_paths_and_returns_honest_no_match() {
             &bundle,
             &ConsultQuery {
                 intent: "slog".into(),
-                paths: vec!["services/api/main.go".into()],
+                paths: vec![RepoPath::new("services/api/main.go").unwrap()],
                 limit: Some(4),
                 minimum_score: None,
             },
         )
         .unwrap();
     assert_eq!(
-        result.matches.first().unwrap().rule_id,
+        result.matches.first().unwrap().rule_id.as_str(),
         "go.no-fmt-printf-000"
     );
     let wrong_path = retriever
@@ -59,7 +59,7 @@ fn consult_ranks_synonyms_scopes_paths_and_returns_honest_no_match() {
             &bundle,
             &ConsultQuery {
                 intent: "logging".into(),
-                paths: vec!["docs/readme.md".into()],
+                paths: vec![RepoPath::new("docs/readme.md").unwrap()],
                 limit: None,
                 minimum_score: None,
             },
@@ -71,7 +71,7 @@ fn consult_ranks_synonyms_scopes_paths_and_returns_honest_no_match() {
             &bundle,
             &ConsultQuery {
                 intent: "unrelated quantum aerospace".into(),
-                paths: vec!["services/api/main.go".into()],
+                paths: vec![RepoPath::new("services/api/main.go").unwrap()],
                 limit: None,
                 minimum_score: Some(0.99),
             },
@@ -83,7 +83,7 @@ fn consult_ranks_synonyms_scopes_paths_and_returns_honest_no_match() {
             &bundle,
             &ConsultQuery {
                 intent: "slog".into(),
-                paths: vec!["services/api/main.go".into()],
+                paths: vec![RepoPath::new("services/api/main.go").unwrap()],
                 limit: None,
                 minimum_score: Some(0.96),
             },
@@ -101,7 +101,7 @@ fn offline_500_rule_results_remain_bounded() {
             &bundle,
             &ConsultQuery {
                 intent: "slog".into(),
-                paths: vec!["services/api/main.go".into()],
+                paths: vec![RepoPath::new("services/api/main.go").unwrap()],
                 limit: Some(7),
                 minimum_score: None,
             },

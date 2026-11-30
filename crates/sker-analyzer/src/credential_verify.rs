@@ -38,20 +38,26 @@ pub fn verify_credential_with_context(
     diff: Option<&[DiffEntry]>,
     bundle: Option<&RuleBundle>,
 ) -> Result<(), CredentialError> {
-    if credential_blake3(c).map_err(|_| CredentialError::DigestMismatch)? != c.credential_blake3 {
+    if credential_blake3(c).map_err(|_| CredentialError::DigestMismatch)?
+        != c.credential_blake3.as_str()
+    {
         return Err(CredentialError::DigestMismatch);
     }
-    if c.bundle_sha256 != bundle_sha256 {
+    if c.bundle_sha256.as_str() != bundle_sha256 {
         return Err(CredentialError::BundleMismatch);
     }
-    if c.diff_tree_hash != diff_tree_hash {
+    if c.diff_tree_hash.as_str() != diff_tree_hash {
         return Err(CredentialError::DiffMismatch);
     }
 
     let mut escalations = Vec::new();
 
     for id in required_semantic {
-        let Some(verdict) = c.semantic_verdicts.iter().find(|v| &v.rule_id == id) else {
+        let Some(verdict) = c
+            .semantic_verdicts
+            .iter()
+            .find(|v| v.rule_id.as_str() == id.as_str())
+        else {
             return Err(CredentialError::MissingDeclaration);
         };
 
@@ -72,7 +78,7 @@ pub fn verify_credential_with_context(
                             "Comply verdict for '{id}' requires evidence_line"
                         )));
                     };
-                    let file_entry = diff.iter().find(|e| &e.path == path);
+                    let file_entry = diff.iter().find(|e| e.path == path.as_str());
                     let Some(entry) = file_entry else {
                         return Err(CredentialError::InvalidEvidence(format!(
                             "evidence_path '{path}' not found in diff"
@@ -98,7 +104,8 @@ pub fn verify_credential_with_context(
                     if let Some(rule) = rule {
                         let path_to_check = verdict
                             .evidence_path
-                            .as_deref()
+                            .as_ref()
+                            .map(|path| path.as_str())
                             .or_else(|| diff.and_then(|d| d.first().map(|e| e.path.as_str())));
                         if let Some(p) = path_to_check {
                             let matches_exemption = rule.exemptions.iter().any(|ex| {

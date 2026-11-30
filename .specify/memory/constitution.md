@@ -42,6 +42,12 @@ MUST NOT establish ad hoc cross-Crate data contracts. Changes to shared structur
 be represented in `sker-schema`, making boundaries explicit and compatible across the
 workspace.
 
+#### 实体时间与序列化边界规范
+- 领域模型内部禁止使用裸 `String` 表达精确时间点或日历日期；
+- 所有精确时间点统一使用 `Timestamp`（序列化为固定 UTC `Z` 的 RFC 3339 字符串，JsonSchema `format: "date-time"`）；
+- 日历日期（如 `review_by`）统一使用 `CalendarDate`（序列化为 `YYYY-MM-DD`，JsonSchema `format: "date"`）；
+- 字符串格式化与解析只发生在 `serde` / `sqlx` I/O 边界，业务代码只调用 `Timestamp::now()` 与强类型比较。
+
 ## Rust Constraints
 
 The workspace MUST NOT introduce dependencies that require C-linked libraries such as

@@ -67,7 +67,7 @@ mod tests {
             sources: vec![lock],
             rules: vec![],
             metadata: BundleMetadata {
-                created_at: "2026-11-25T00:00:00Z".into(),
+                created_at: "2026-11-25T00:00:00Z".parse().unwrap(),
                 compiler_version: "test".into(),
             },
         })

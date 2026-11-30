@@ -41,6 +41,7 @@ pub trait CaptureEngine: Send + Sync {
         &self,
         bundle: &RuleBundle,
         input: &CaptureInput,
+        repo_root: &Path,
     ) -> Result<CaptureReport, CaptureError>;
 
     fn capture_preview(

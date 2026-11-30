@@ -31,6 +31,46 @@ impl AuthConfig {
         }
     }
 
+    pub fn is_loopback_host(host: &str) -> bool {
+        let hostname = if let Some(stripped) = host.strip_prefix('[') {
+            stripped.split(']').next().unwrap_or(stripped)
+        } else {
+            host.split(':').next().unwrap_or(host)
+        };
+        hostname.eq_ignore_ascii_case("127.0.0.1")
+            || hostname.eq_ignore_ascii_case("::1")
+            || hostname.eq_ignore_ascii_case("localhost")
+    }
+
+    pub fn is_loopback_only(&self) -> bool {
+        !self.allowed_hosts.is_empty()
+            && self.allowed_hosts.iter().all(|h| Self::is_loopback_host(h))
+    }
+
+    pub fn validate_bind_policy(&self, bind_addr: Option<&str>) -> Result<(), String> {
+        let has_token = self
+            .bearer_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty());
+        if has_token {
+            return Ok(());
+        }
+        if let Some(addr) = bind_addr
+            && !Self::is_loopback_host(addr)
+        {
+            return Err(format!(
+                "refusing to bind HTTP MCP server to non-loopback address '{addr}' without bearer_token"
+            ));
+        }
+        if !self.is_loopback_only() {
+            return Err(
+                "refusing to expose HTTP MCP server on non-loopback hosts without bearer_token"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     pub fn validate_host(&self, headers: &HeaderMap) -> bool {
         let Some(host_val) = headers.get(axum::http::header::HOST) else {
             return false;
@@ -74,6 +114,10 @@ pub async fn auth_middleware(
     req: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
+    if config.validate_bind_policy(None).is_err() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
     if !config.validate_host(req.headers()) {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -145,5 +189,40 @@ mod tests {
         config.bearer_token = None;
         let empty_headers = HeaderMap::new();
         assert!(config.validate_token(&empty_headers));
+    }
+
+    #[test]
+    fn test_bind_policy_fail_closed() {
+        let loopback_no_token = AuthConfig {
+            allowed_hosts: vec!["127.0.0.1".into(), "localhost".into()],
+            bearer_token: None,
+        };
+        assert!(loopback_no_token.validate_bind_policy(None).is_ok());
+        assert!(
+            loopback_no_token
+                .validate_bind_policy(Some("127.0.0.1:8080"))
+                .is_ok()
+        );
+        assert!(
+            loopback_no_token
+                .validate_bind_policy(Some("0.0.0.0:8080"))
+                .is_err()
+        );
+
+        let non_loopback_no_token = AuthConfig {
+            allowed_hosts: vec!["0.0.0.0".into()],
+            bearer_token: None,
+        };
+        assert!(non_loopback_no_token.validate_bind_policy(None).is_err());
+
+        let non_loopback_with_token = AuthConfig {
+            allowed_hosts: vec!["0.0.0.0".into()],
+            bearer_token: Some("strong-token".into()),
+        };
+        assert!(
+            non_loopback_with_token
+                .validate_bind_policy(Some("0.0.0.0:8080"))
+                .is_ok()
+        );
     }
 }

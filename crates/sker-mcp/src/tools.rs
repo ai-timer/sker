@@ -13,9 +13,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sker_retriever::TantivyRetriever;
 use sker_schema::{
-    CaptureEngine, CaptureInput, CaptureProposal, CaptureReport, CaptureStatus, ConsultQuery,
-    ConsultResultStatus, ConsultTraceEntry, CredentialIssuer, IntentRetriever, ProposalState,
-    RuleBundle, RuleEntry, SemanticVerdict,
+    CaptureEngine, CaptureInput, ConsultQuery, ConsultResultStatus, ConsultTraceEntry,
+    CredentialIssuer, HashDigest, IntentRetriever, RepoPath, RuleBundle, RuleEntry,
+    SemanticVerdict, Timestamp,
 };
 use std::{
     path::PathBuf,
@@ -27,41 +27,39 @@ pub struct ConsultArgs {
     #[schemars(length(min = 1, max = 4000))]
     pub intent: String,
     #[schemars(length(min = 1))]
-    pub paths: Vec<String>,
+    pub paths: Vec<RepoPath>,
     #[schemars(range(min = 1, max = 50))]
     pub limit: Option<usize>,
-    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
-    pub bundle_sha256: Option<String>,
+    pub bundle_sha256: Option<HashDigest>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SearchArgs {
     #[schemars(length(min = 1, max = 4000))]
     pub query: String,
-    pub paths: Option<Vec<String>>,
+    pub paths: Option<Vec<RepoPath>>,
     #[schemars(length(min = 1, max = 128))]
     pub domain: Option<String>,
     #[schemars(range(min = 1, max = 100))]
     pub limit: Option<usize>,
-    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
-    pub bundle_sha256: Option<String>,
+    pub bundle_sha256: Option<HashDigest>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AttestArgs {
-    pub bundle_sha256: String,
-    pub diff_tree_hash: String,
+    pub bundle_sha256: HashDigest,
+    pub diff_tree_hash: HashDigest,
     pub consult_trace: Vec<ConsultTraceEntry>,
     pub semantic_verdicts: Vec<SemanticVerdict>,
     pub issuer: CredentialIssuer,
-    pub created_at: String,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ProposeArgs {
     pub entry: RuleEntry,
     pub rationale: String,
-    pub based_on_bundle_sha256: Option<String>,
+    pub based_on_bundle_sha256: Option<HashDigest>,
 }
 
 /// Immutable bundle plus a request-local retriever; no session state or vector model is retained.
@@ -93,9 +91,9 @@ impl SkerServer {
         &self.bundle.bundle_sha256
     }
 
-    fn check_bundle(&self, requested: Option<String>) -> Result<(), ErrorData> {
+    fn check_bundle(&self, requested: Option<HashDigest>) -> Result<(), ErrorData> {
         if let Some(actual) = requested
-            && actual != self.bundle.bundle_sha256
+            && actual.as_str() != self.bundle.bundle_sha256
         {
             return Err(ErrorData::invalid_params(
                 "bundle_sha256 does not match active bundle",
@@ -119,15 +117,15 @@ pub(crate) fn contract_schema(tool_name: &str, schema_kind: &str) -> Arc<JsonObj
             "../../../specs/002-sker-release-preview/contracts/mcp-tools.json"
         ))
     })
-    .expect("checked-in MCP contract is valid JSON");
+    .unwrap_or(Value::Null);
 
     let schema = contract["tools"]
         .as_array()
         .and_then(|tools| tools.iter().find(|tool| tool["name"] == tool_name))
         .and_then(|tool| tool.get(schema_kind))
         .and_then(Value::as_object)
-        .expect("contract defines tool schema")
-        .clone();
+        .cloned()
+        .unwrap_or_default();
     Arc::new(schema)
 }
 
@@ -187,18 +185,15 @@ impl SkerServer {
         &self,
         Parameters(input): Parameters<CaptureInput>,
     ) -> Result<Json<Value>, ErrorData> {
-        let report = if let Some(engine) = &self.capture_engine {
-            engine
-                .capture_preview(&self.bundle, &input)
-                .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
-        } else {
-            CaptureReport {
-                status: CaptureStatus::PendingCreated,
-                entry: None,
-                fixture_results: vec![],
-                reason: format!("Preview candidate generated for intent '{}'", input.intent),
-            }
+        let Some(engine) = &self.capture_engine else {
+            return Err(ErrorData::internal_error(
+                "capture engine is not configured",
+                None,
+            ));
         };
+        let report = engine
+            .capture_preview(&self.bundle, &input)
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(Self::output(serde_json::to_value(report).map_err(|e| {
             ErrorData::internal_error(e.to_string(), None)
         })?))
@@ -209,49 +204,25 @@ impl SkerServer {
         &self,
         Parameters(input): Parameters<CaptureInput>,
     ) -> Result<Json<Value>, ErrorData> {
-        let report = if let Some(engine) = &self.capture_engine {
-            let rep = engine
-                .capture(&self.bundle, &input)
-                .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-            if rep.status == CaptureStatus::PendingCreated
-                && let Some(entry) = rep.entry.as_ref()
-            {
-                let proposal_id = blake3::hash(
-                    format!(
-                        "{}:{}:{}",
-                        entry.rule_id, input.intent, self.bundle.bundle_sha256
-                    )
-                    .as_bytes(),
-                )
-                .to_hex()
-                .to_string();
-                let proposal = CaptureProposal {
-                    proposal_id: proposal_id.clone(),
-                    state: ProposalState::Pending,
-                    entry: entry.clone(),
-                    created_at: crate::attest::now_rfc3339(),
-                };
-                let _guard = self
-                    .proposal_lock
-                    .lock()
-                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-                std::fs::create_dir_all(&self.proposals)
-                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-                let path = self.proposals.join(format!("{proposal_id}.json"));
-                let bytes = serde_json::to_vec_pretty(&proposal)
-                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-                std::fs::write(path, bytes)
-                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-            }
-            rep
-        } else {
-            CaptureReport {
-                status: CaptureStatus::PendingCreated,
-                entry: None,
-                fixture_results: vec![],
-                reason: format!("Capture candidate created for intent '{}'", input.intent),
-            }
+        let Some(engine) = &self.capture_engine else {
+            return Err(ErrorData::internal_error(
+                "capture engine is not configured",
+                None,
+            ));
         };
+        let _guard = self
+            .proposal_lock
+            .lock()
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let repo_root = self
+            .proposals
+            .parent()
+            .filter(|p| p.file_name() == Some(std::ffi::OsStr::new(".sker")))
+            .and_then(|p| p.parent())
+            .unwrap_or(self.proposals.as_path());
+        let report = engine
+            .capture(&self.bundle, &input, repo_root)
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(Self::output(serde_json::to_value(report).map_err(|e| {
             ErrorData::internal_error(e.to_string(), None)
         })?))
@@ -259,7 +230,7 @@ impl SkerServer {
 
     #[tool(name = "sker_attest", description = "Locally finalize a credential before commit/PR submission. CI never issues or repairs this credential. Local-only: requires the local workspace diff; not exposed over HTTP.", input_schema = crate::tools::contract_schema("sker_attest", "inputSchema"), output_schema = crate::tools::contract_schema("sker_attest", "outputSchema"), annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
     fn attest(&self, Parameters(args): Parameters<AttestArgs>) -> Result<Json<Value>, ErrorData> {
-        if args.bundle_sha256 != self.bundle.bundle_sha256 {
+        if args.bundle_sha256.as_str() != self.bundle.bundle_sha256 {
             return Err(ErrorData::invalid_params(
                 "bundle_sha256 does not match active bundle",
                 None,
@@ -306,8 +277,8 @@ impl SkerServer {
         }
         if args
             .based_on_bundle_sha256
-            .as_deref()
-            .is_some_and(|v| v != self.bundle.bundle_sha256)
+            .as_ref()
+            .is_some_and(|value| value.as_str() != self.bundle.bundle_sha256)
         {
             return Err(ErrorData::invalid_params(
                 "based_on_bundle_sha256 does not match active bundle",
@@ -323,13 +294,15 @@ impl SkerServer {
         )
         .to_hex()
         .to_string();
+        let based_on_bundle_sha256 = HashDigest::new(self.bundle.bundle_sha256.clone())
+            .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
         let proposal = sker_schema::Proposal {
             proposal_id: proposal_id.clone(),
             state: sker_schema::ProposalState::Pending,
             entry: args.entry,
             rationale: args.rationale,
-            based_on_bundle_sha256: Some(self.bundle.bundle_sha256.clone()),
-            created_at: crate::attest::now_rfc3339(),
+            based_on_bundle_sha256: Some(based_on_bundle_sha256),
+            created_at: Timestamp::now(),
         };
         let _guard = self
             .proposal_lock
@@ -380,7 +353,7 @@ mod tests {
             sources: vec![lock],
             rules: vec![rule],
             metadata: BundleMetadata {
-                created_at: "2026-11-18T00:00:00Z".into(),
+                created_at: "2026-11-18T00:00:00Z".parse().unwrap(),
                 compiler_version: "test".into(),
             },
         }
@@ -402,7 +375,7 @@ mod tests {
             .propose(Parameters(ProposeArgs {
                 entry,
                 rationale: "Human review required".into(),
-                based_on_bundle_sha256: Some(original_hash.clone()),
+                based_on_bundle_sha256: Some(HashDigest::new(original_hash.clone()).unwrap()),
             }))
             .unwrap()
             .0;

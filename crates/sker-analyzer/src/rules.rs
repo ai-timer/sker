@@ -3,15 +3,51 @@ use ast_grep_language::{Go, Python, Rust, SupportLang, Tsx, Yaml};
 use globset::Glob;
 use sker_schema::{
     AnalysisError, AnalysisRequest, AnalysisSummary, BaselineItem, CheckFinding, CheckReport,
-    CheckStatus, FindingDisposition, RuleBundle, RuleSeverity, RuleTrack, compute_diff_tree_hash,
+    CheckStatus, FindingDisposition, RuleBundle, RuleSeverity, RuleTrack, Timestamp,
+    compute_diff_tree_hash,
 };
 
 use crate::baseline::MatchAnchor;
 
+pub(crate) const DEADLINE_EXCEEDED_DETAIL: &str = "analysis deadline exceeded";
+
+pub(crate) fn check_deadline(
+    deadline: Option<std::time::Instant>,
+    rule_id: impl Into<String>,
+) -> Result<(), AnalysisError> {
+    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+        return Err(AnalysisError::RuleEvaluation {
+            rule_id: rule_id.into(),
+            detail: DEADLINE_EXCEEDED_DETAIL.into(),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn is_deadline_exceeded(error: &AnalysisError) -> bool {
+    matches!(
+        error,
+        AnalysisError::RuleEvaluation { detail, .. }
+            if detail == DEADLINE_EXCEEDED_DETAIL
+    )
+}
+
+/// Analyze without a time budget, preserving the existing production entry point.
 pub(crate) fn analyze(
     bundle: &RuleBundle,
     request: &AnalysisRequest,
 ) -> Result<CheckReport, AnalysisError> {
+    analyze_with_deadline(bundle, request, None)
+}
+
+/// Analyze with a cooperative deadline checked between units of rule work.
+pub(crate) fn analyze_with_deadline(
+    bundle: &RuleBundle,
+    request: &AnalysisRequest,
+    deadline: Option<std::time::Instant>,
+) -> Result<CheckReport, AnalysisError> {
+    check_deadline(deadline, "<analysis>")?;
+
     let mut findings_with_anchor = Vec::new();
     let mut unsupported = Vec::new();
     let mut changed = 0;
@@ -19,8 +55,9 @@ pub(crate) fn analyze(
 
     // Check review_by for all rules in bundle
     for rule in &bundle.rules {
+        check_deadline(deadline, &rule.rule_id)?;
         if let Some(ref rev) = rule.lifecycle.review_by {
-            let is_past = rev.as_str() < request.now.as_str();
+            let is_past = rev.is_overdue_at(request.now);
             if is_past {
                 warnings.push(format!(
                     "Rule '{}' review date {} has passed",
@@ -31,6 +68,7 @@ pub(crate) fn analyze(
     }
 
     for file in &request.diff {
+        check_deadline(deadline, &file.path)?;
         let lines: Vec<_> = file
             .added_lines
             .iter()
@@ -46,64 +84,74 @@ pub(crate) fn analyze(
             file,
             lines: &lines,
             bundle,
-            now: &request.now,
+            now: request.now,
+            deadline,
         };
         let ext = file.path.rsplit('.').next().unwrap_or("");
         let found = if is_dockerfile(&file.path) {
-            check_dockerfile_file(&src, &ctx, &mut findings_with_anchor, &mut warnings)
+            check_dockerfile_file(&src, &ctx, &mut findings_with_anchor, &mut warnings)?
         } else {
             match ext {
-                "go" => check_lang(Go, &src, &ctx, &mut findings_with_anchor, &mut warnings),
-                "py" => check_lang(Python, &src, &ctx, &mut findings_with_anchor, &mut warnings),
+                "go" => check_lang(Go, &src, &ctx, &mut findings_with_anchor, &mut warnings)?,
+                "py" => check_lang(Python, &src, &ctx, &mut findings_with_anchor, &mut warnings)?,
                 "ts" | "tsx" | "js" | "jsx" => {
-                    check_lang(Tsx, &src, &ctx, &mut findings_with_anchor, &mut warnings)
+                    check_lang(Tsx, &src, &ctx, &mut findings_with_anchor, &mut warnings)?
                 }
                 "yaml" | "yml" => {
-                    check_lang(Yaml, &src, &ctx, &mut findings_with_anchor, &mut warnings)
+                    check_lang(Yaml, &src, &ctx, &mut findings_with_anchor, &mut warnings)?
                 }
-                "rs" => check_lang(Rust, &src, &ctx, &mut findings_with_anchor, &mut warnings),
+                "rs" => check_lang(Rust, &src, &ctx, &mut findings_with_anchor, &mut warnings)?,
                 "tf" | "hcl" => check_lang(
                     ast_grep_language::Hcl,
                     &src,
                     &ctx,
                     &mut findings_with_anchor,
                     &mut warnings,
-                ),
+                )?,
                 "java" => check_lang(
                     ast_grep_language::Java,
                     &src,
                     &ctx,
                     &mut findings_with_anchor,
                     &mut warnings,
-                ),
-                "sql" => check_sql_file(&src, &ctx, &mut findings_with_anchor, &mut warnings),
+                )?,
+                "sql" => check_sql_file(&src, &ctx, &mut findings_with_anchor, &mut warnings)?,
                 // No AST parser for this extension: only report unsupported when an
                 // active deterministic rule actually scopes the file (and no
                 // exemption covers it). Unscoped files (LICENSE, ...)
                 // must never make the analysis incomplete.
                 _ => {
-                    let scoped = bundle.rules.iter().any(|r| {
-                        r.track == RuleTrack::Deterministic
+                    let mut scoped = false;
+                    for rule in &bundle.rules {
+                        check_deadline(deadline, &rule.rule_id)?;
+                        if rule.track == RuleTrack::Deterministic
                             && path_matches(
-                                &r.scope.include_paths,
-                                &r.scope.exclude_paths,
+                                &rule.scope.include_paths,
+                                &rule.scope.exclude_paths,
                                 &file.path,
                             )
-                            && !r
+                            && !rule
                                 .exemptions
                                 .iter()
                                 .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
-                    });
+                        {
+                            scoped = true;
+                            break;
+                        }
+                    }
                     !scoped
                 }
             }
         };
+        check_deadline(deadline, &file.path)?;
         if !found {
             unsupported.push(file.path.clone());
         }
     }
 
-    for sig_finding in crate::signals::extract(bundle, request) {
+    check_deadline(deadline, "<signals>")?;
+    for sig_finding in crate::signals::extract(bundle, request, deadline)? {
+        check_deadline(deadline, &sig_finding.rule_id)?;
         let msg = sig_finding.message.clone();
         findings_with_anchor.push((
             sig_finding,
@@ -115,8 +163,11 @@ pub(crate) fn analyze(
             },
         ));
     }
+    check_deadline(deadline, "<signals>")?;
 
+    check_deadline(deadline, "<baseline>")?;
     crate::baseline::apply(&mut findings_with_anchor, &request.baseline);
+    check_deadline(deadline, "<baseline>")?;
 
     let mut findings: Vec<CheckFinding> =
         findings_with_anchor.into_iter().map(|(f, _)| f).collect();
@@ -124,6 +175,7 @@ pub(crate) fn analyze(
     findings.sort_by(|a, b| {
         (&a.path, a.start_line, &a.rule_id).cmp(&(&b.path, b.start_line, &b.rule_id))
     });
+    check_deadline(deadline, "<analysis>")?;
 
     let complete = unsupported.is_empty();
     let has_deterministic_block = findings.iter().any(|f| {
@@ -131,6 +183,7 @@ pub(crate) fn analyze(
             && f.severity == RuleSeverity::Block
             && f.disposition == FindingDisposition::Blocked
     });
+    check_deadline(deadline, "<analysis>")?;
 
     let status = if has_deterministic_block {
         CheckStatus::Blocked
@@ -140,6 +193,9 @@ pub(crate) fn analyze(
         CheckStatus::Incomplete
     };
 
+    let diff_tree_hash = compute_diff_tree_hash(&request.diff);
+    check_deadline(deadline, "<analysis>")?;
+
     Ok(CheckReport {
         schema_version: "sker.check-report/v1".into(),
         status,
@@ -148,7 +204,7 @@ pub(crate) fn analyze(
         } else {
             bundle.bundle_sha256.clone()
         },
-        diff_tree_hash: compute_diff_tree_hash(&request.diff),
+        diff_tree_hash,
         changed_line_count: changed,
         findings,
         analysis: AnalysisSummary {
@@ -168,24 +224,24 @@ pub fn generate_baseline(
         let src = String::from_utf8_lossy(&file.new_blob);
         let ext = file.path.rsplit('.').next().unwrap_or("");
         if is_dockerfile(&file.path) {
-            collect_baseline_dockerfile(&src, file, bundle, &request.now, &mut items);
+            collect_baseline_dockerfile(&src, file, bundle, request.now, &mut items);
         } else {
             match ext {
-                "go" => collect_baseline_lang(Go, &src, file, bundle, &request.now, &mut items),
-                "py" => collect_baseline_lang(Python, &src, file, bundle, &request.now, &mut items),
+                "go" => collect_baseline_lang(Go, &src, file, bundle, request.now, &mut items),
+                "py" => collect_baseline_lang(Python, &src, file, bundle, request.now, &mut items),
                 "ts" | "tsx" | "js" | "jsx" => {
-                    collect_baseline_lang(Tsx, &src, file, bundle, &request.now, &mut items)
+                    collect_baseline_lang(Tsx, &src, file, bundle, request.now, &mut items)
                 }
                 "yaml" | "yml" => {
-                    collect_baseline_lang(Yaml, &src, file, bundle, &request.now, &mut items)
+                    collect_baseline_lang(Yaml, &src, file, bundle, request.now, &mut items)
                 }
-                "rs" => collect_baseline_lang(Rust, &src, file, bundle, &request.now, &mut items),
+                "rs" => collect_baseline_lang(Rust, &src, file, bundle, request.now, &mut items),
                 "tf" | "hcl" => collect_baseline_lang(
                     ast_grep_language::Hcl,
                     &src,
                     file,
                     bundle,
-                    &request.now,
+                    request.now,
                     &mut items,
                 ),
                 "java" => collect_baseline_lang(
@@ -193,10 +249,10 @@ pub fn generate_baseline(
                     &src,
                     file,
                     bundle,
-                    &request.now,
+                    request.now,
                     &mut items,
                 ),
-                "sql" => collect_baseline_sql(&src, file, bundle, &request.now, &mut items),
+                "sql" => collect_baseline_sql(&src, file, bundle, request.now, &mut items),
                 _ => {}
             }
         }
@@ -210,7 +266,8 @@ struct CheckFileContext<'a> {
     file: &'a sker_schema::DiffEntry,
     lines: &'a [u32],
     bundle: &'a RuleBundle,
-    now: &'a str,
+    now: Timestamp,
+    deadline: Option<std::time::Instant>,
 }
 
 fn check_lang<L>(
@@ -219,7 +276,7 @@ fn check_lang<L>(
     ctx: &CheckFileContext<'_>,
     out: &mut Vec<(CheckFinding, MatchAnchor)>,
     warnings: &mut Vec<String>,
-) -> bool
+) -> Result<bool, AnalysisError>
 where
     L: ast_grep_core::Language + LanguageExt + Clone,
 {
@@ -227,22 +284,31 @@ where
     let lines = ctx.lines;
     let bundle = ctx.bundle;
     let now = ctx.now;
+    let deadline = ctx.deadline;
+    check_deadline(deadline, &file.path)?;
     let root = lang.ast_grep(src);
-    for rule in bundle.rules.iter().filter(|r| {
-        r.track == RuleTrack::Deterministic
-            && path_matches(&r.scope.include_paths, &r.scope.exclude_paths, &file.path)
-            && !r
+    check_deadline(deadline, &file.path)?;
+    for rule in &bundle.rules {
+        check_deadline(deadline, &rule.rule_id)?;
+        if rule.track != RuleTrack::Deterministic
+            || !path_matches(
+                &rule.scope.include_paths,
+                &rule.scope.exclude_paths,
+                &file.path,
+            )
+            || rule
                 .exemptions
                 .iter()
                 .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
-    }) {
+        {
+            continue;
+        }
         let is_expired_hotfix = rule.lifecycle.kind == sker_schema::LifecycleKind::IncidentHotfix
             && rule
                 .lifecycle
                 .hotfix_expires_at
-                .as_deref()
                 .is_some_and(|exp| exp < now);
-        if is_expired_hotfix && let Some(ref exp) = rule.lifecycle.hotfix_expires_at {
+        if is_expired_hotfix && let Some(exp) = rule.lifecycle.hotfix_expires_at {
             let msg = format!(
                 "Rule '{}' incident hotfix expired at {}; BLOCK disposition suppressed",
                 rule.rule_id, exp
@@ -256,7 +322,7 @@ where
 
         // 1. Try detector YAML via ast-grep-config
         let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref().or(rule.ast_rule.as_deref())?;
+            let det = rule.detector.as_deref()?;
             if det.contains('\n')
                 || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
             {
@@ -265,15 +331,21 @@ where
                 None
             }
         });
+        check_deadline(deadline, &rule.rule_id)?;
         if let Some(yaml) = det_yaml
             && let Ok(configs) =
                 ast_grep_config::from_yaml_string::<SupportLang>(yaml, &Default::default())
         {
+            check_deadline(deadline, &rule.rule_id)?;
             for config in configs {
+                check_deadline(deadline, &rule.rule_id)?;
                 let clang = config.language;
                 let cgrep = clang.ast_grep(src);
+                check_deadline(deadline, &rule.rule_id)?;
                 if let Ok(matcher) = config.get_matcher(&Default::default()) {
+                    check_deadline(deadline, &rule.rule_id)?;
                     for n in cgrep.root().find_all(matcher) {
+                        check_deadline(deadline, &rule.rule_id)?;
                         let start = n.start_pos().line() as u32 + 1;
                         let end = n.end_pos().line() as u32 + 1;
                         if !lines.iter().any(|l| *l >= start && *l <= end) {
@@ -319,8 +391,11 @@ where
             }
         }
 
+        check_deadline(deadline, &rule.rule_id)?;
+
         // 2. Fallback / supplementary signals[].pattern
         for sig in &rule.signals {
+            check_deadline(deadline, &rule.rule_id)?;
             if sig.pattern.is_empty() {
                 continue;
             }
@@ -345,8 +420,11 @@ where
             }) {
                 continue;
             }
+            check_deadline(deadline, &rule.rule_id)?;
             let pattern = ast_grep_core::Pattern::new(&sig.pattern, lang.clone());
+            check_deadline(deadline, &rule.rule_id)?;
             for n in root.root().find_all(pattern) {
+                check_deadline(deadline, &rule.rule_id)?;
                 let start = n.start_pos().line() as u32 + 1;
                 let end = n.end_pos().line() as u32 + 1;
                 if matched_spans.contains(&(start, end)) {
@@ -389,7 +467,8 @@ where
             }
         }
     }
-    true
+    check_deadline(deadline, &file.path)?;
+    Ok(true)
 }
 
 fn collect_baseline_lang<L>(
@@ -397,7 +476,7 @@ fn collect_baseline_lang<L>(
     src: &str,
     file: &sker_schema::DiffEntry,
     bundle: &RuleBundle,
-    now: &str,
+    now: Timestamp,
     out: &mut Vec<BaselineItem>,
 ) where
     L: ast_grep_core::Language + LanguageExt + Clone,
@@ -415,7 +494,7 @@ fn collect_baseline_lang<L>(
 
         // 1. Try detector_content
         let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref().or(rule.ast_rule.as_deref())?;
+            let det = rule.detector.as_deref()?;
             if det.contains('\n')
                 || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
             {
@@ -563,26 +642,34 @@ fn check_sql_file(
     ctx: &CheckFileContext<'_>,
     out: &mut Vec<(CheckFinding, MatchAnchor)>,
     warnings: &mut Vec<String>,
-) -> bool {
+) -> Result<bool, AnalysisError> {
     let file = ctx.file;
     let lines = ctx.lines;
     let bundle = ctx.bundle;
     let now = ctx.now;
-    for rule in bundle.rules.iter().filter(|r| {
-        r.track == RuleTrack::Deterministic
-            && path_matches(&r.scope.include_paths, &r.scope.exclude_paths, &file.path)
-            && !r
+    let deadline = ctx.deadline;
+    check_deadline(deadline, &file.path)?;
+    for rule in &bundle.rules {
+        check_deadline(deadline, &rule.rule_id)?;
+        if rule.track != RuleTrack::Deterministic
+            || !path_matches(
+                &rule.scope.include_paths,
+                &rule.scope.exclude_paths,
+                &file.path,
+            )
+            || rule
                 .exemptions
                 .iter()
                 .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
-    }) {
+        {
+            continue;
+        }
         let is_expired_hotfix = rule.lifecycle.kind == sker_schema::LifecycleKind::IncidentHotfix
             && rule
                 .lifecycle
                 .hotfix_expires_at
-                .as_deref()
                 .is_some_and(|exp| exp < now);
-        if is_expired_hotfix && let Some(ref exp) = rule.lifecycle.hotfix_expires_at {
+        if is_expired_hotfix && let Some(exp) = rule.lifecycle.hotfix_expires_at {
             let msg = format!(
                 "Rule '{}' incident hotfix expired at {}; BLOCK disposition suppressed",
                 rule.rule_id, exp
@@ -599,7 +686,7 @@ fn check_sql_file(
             .find(|p| !p.is_empty())
             .unwrap_or("");
         let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref().or(rule.ast_rule.as_deref())?;
+            let det = rule.detector.as_deref()?;
             if det.contains('\n')
                 || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
             {
@@ -609,8 +696,12 @@ fn check_sql_file(
             }
         });
 
-        let violations = crate::lang::sql::check_sql_rules(src, pattern, det_yaml);
+        check_deadline(deadline, &rule.rule_id)?;
+        let violations =
+            crate::lang::sql::check_sql_rules_with_deadline(src, pattern, det_yaml, deadline)?;
+        check_deadline(deadline, &rule.rule_id)?;
         for v in violations {
+            check_deadline(deadline, &rule.rule_id)?;
             if !lines.iter().any(|l| *l >= v.start_line && *l <= v.end_line) {
                 continue;
             }
@@ -644,7 +735,8 @@ fn check_sql_file(
             ));
         }
     }
-    true
+    check_deadline(deadline, &file.path)?;
+    Ok(true)
 }
 
 fn check_dockerfile_file(
@@ -652,26 +744,34 @@ fn check_dockerfile_file(
     ctx: &CheckFileContext<'_>,
     out: &mut Vec<(CheckFinding, MatchAnchor)>,
     warnings: &mut Vec<String>,
-) -> bool {
+) -> Result<bool, AnalysisError> {
     let file = ctx.file;
     let lines = ctx.lines;
     let bundle = ctx.bundle;
     let now = ctx.now;
-    for rule in bundle.rules.iter().filter(|r| {
-        r.track == RuleTrack::Deterministic
-            && path_matches(&r.scope.include_paths, &r.scope.exclude_paths, &file.path)
-            && !r
+    let deadline = ctx.deadline;
+    check_deadline(deadline, &file.path)?;
+    for rule in &bundle.rules {
+        check_deadline(deadline, &rule.rule_id)?;
+        if rule.track != RuleTrack::Deterministic
+            || !path_matches(
+                &rule.scope.include_paths,
+                &rule.scope.exclude_paths,
+                &file.path,
+            )
+            || rule
                 .exemptions
                 .iter()
                 .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
-    }) {
+        {
+            continue;
+        }
         let is_expired_hotfix = rule.lifecycle.kind == sker_schema::LifecycleKind::IncidentHotfix
             && rule
                 .lifecycle
                 .hotfix_expires_at
-                .as_deref()
                 .is_some_and(|exp| exp < now);
-        if is_expired_hotfix && let Some(ref exp) = rule.lifecycle.hotfix_expires_at {
+        if is_expired_hotfix && let Some(exp) = rule.lifecycle.hotfix_expires_at {
             let msg = format!(
                 "Rule '{}' incident hotfix expired at {}; BLOCK disposition suppressed",
                 rule.rule_id, exp
@@ -688,7 +788,7 @@ fn check_dockerfile_file(
             .find(|p| !p.is_empty())
             .unwrap_or("");
         let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref().or(rule.ast_rule.as_deref())?;
+            let det = rule.detector.as_deref()?;
             if det.contains('\n')
                 || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
             {
@@ -698,8 +798,11 @@ fn check_dockerfile_file(
             }
         });
 
+        check_deadline(deadline, &rule.rule_id)?;
         let violations = crate::lang::dockerfile::check_dockerfile_rules(src, pattern, det_yaml);
+        check_deadline(deadline, &rule.rule_id)?;
         for v in violations {
+            check_deadline(deadline, &rule.rule_id)?;
             if !lines.iter().any(|l| *l >= v.start_line && *l <= v.end_line) {
                 continue;
             }
@@ -737,14 +840,15 @@ fn check_dockerfile_file(
             ));
         }
     }
-    true
+    check_deadline(deadline, &file.path)?;
+    Ok(true)
 }
 
 fn collect_baseline_sql(
     src: &str,
     file: &sker_schema::DiffEntry,
     bundle: &RuleBundle,
-    now: &str,
+    now: Timestamp,
     out: &mut Vec<BaselineItem>,
 ) {
     for rule in bundle.rules.iter().filter(|r| {
@@ -762,7 +866,7 @@ fn collect_baseline_sql(
             .find(|p| !p.is_empty())
             .unwrap_or("");
         let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref().or(rule.ast_rule.as_deref())?;
+            let det = rule.detector.as_deref()?;
             if det.contains('\n')
                 || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
             {
@@ -793,7 +897,7 @@ fn collect_baseline_dockerfile(
     src: &str,
     file: &sker_schema::DiffEntry,
     bundle: &RuleBundle,
-    now: &str,
+    now: Timestamp,
     out: &mut Vec<BaselineItem>,
 ) {
     for rule in bundle.rules.iter().filter(|r| {
@@ -811,7 +915,7 @@ fn collect_baseline_dockerfile(
             .find(|p| !p.is_empty())
             .unwrap_or("");
         let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref().or(rule.ast_rule.as_deref())?;
+            let det = rule.detector.as_deref()?;
             if det.contains('\n')
                 || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
             {
@@ -839,5 +943,160 @@ fn collect_baseline_dockerfile(
                 audit: vec![format!("frozen at {now}")],
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sker_schema::*;
+    use std::time::{Duration, Instant};
+
+    fn test_rule(rule_id: &str) -> RuleEntry {
+        RuleEntry {
+            schema_version: "sker.entry/v1".into(),
+            rule_id: rule_id.into(),
+            version: "1".into(),
+            title: "avoid println".into(),
+            domain: "logging".into(),
+            description: "Use structured logging instead".into(),
+            rationale: None,
+            severity: RuleSeverity::Warn,
+            track: RuleTrack::Deterministic,
+            scope: EntryScope {
+                include_paths: vec!["**/*.rs".into()],
+                exclude_paths: vec![],
+            },
+            signals: vec![RuleSignal {
+                signal_id: "println".into(),
+                languages: vec![Language::Rust],
+                description: "println macro".into(),
+                pattern: "println!($$$ARGS)".into(),
+                engine: None,
+                detector: None,
+            }],
+            detector: None,
+            detector_content: None,
+            exemptions: vec![],
+            overrides: vec![],
+            fixtures: vec![],
+            compliant_alternatives: Some(vec!["Use a structured logger".into()]),
+            lifecycle: Lifecycle {
+                kind: LifecycleKind::Ordinary,
+                cooldown_hours: Some(24),
+                hotfix_expires_at: None,
+                review_by: None,
+            },
+            consult: ConsultMetadata {
+                synonyms: vec![],
+                keywords: vec![],
+            },
+            tags: vec![],
+        }
+    }
+
+    fn test_bundle() -> RuleBundle {
+        RuleBundle {
+            schema_version: "sker.bundle/v1".into(),
+            bundle_id: "test".into(),
+            bundle_sha256: "0".repeat(64),
+            sources: vec![],
+            rules: vec![test_rule("rust.first"), test_rule("rust.later")],
+            metadata: BundleMetadata {
+                created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+                compiler_version: "test".into(),
+            },
+        }
+    }
+
+    fn test_request() -> AnalysisRequest {
+        AnalysisRequest {
+            repository_root: ".".into(),
+            base_revision: "base".into(),
+            head_revision: "head".into(),
+            diff: vec![DiffEntry {
+                path: "src/main.rs".into(),
+                status: DiffStatus::Modified,
+                old_mode: Some(0o100644),
+                new_mode: Some(0o100644),
+                old_blob: vec![],
+                new_blob: b"fn main() {\n    println!(\"first\");\n    println!(\"second\");\n}\n"
+                    .to_vec(),
+                added_lines: vec![2, 3],
+                modified_lines: vec![],
+            }],
+            baseline: vec![],
+            now: "2026-01-01T00:00:00Z".parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn expired_deadline_stops_before_any_rule_is_evaluated() {
+        let deadline = Instant::now() - Duration::from_secs(1);
+        let error =
+            analyze_with_deadline(&test_bundle(), &test_request(), Some(deadline)).unwrap_err();
+
+        assert!(is_deadline_exceeded(&error));
+        assert!(matches!(
+            error,
+            AnalysisError::RuleEvaluation { rule_id, detail }
+                if rule_id == "<analysis>" && detail == DEADLINE_EXCEEDED_DETAIL
+        ));
+    }
+
+    #[test]
+    fn file_rule_loop_does_not_emit_findings_after_deadline() {
+        let request = test_request();
+        let bundle = test_bundle();
+        let file = &request.diff[0];
+        let ctx = CheckFileContext {
+            file,
+            lines: &file.added_lines,
+            bundle: &bundle,
+            now: request.now,
+            deadline: Some(Instant::now() - Duration::from_secs(1)),
+        };
+        let mut findings = Vec::new();
+        let mut warnings = Vec::new();
+
+        let error =
+            check_lang(Rust, "fn main() {}", &ctx, &mut findings, &mut warnings).unwrap_err();
+
+        assert!(is_deadline_exceeded(&error));
+        assert!(findings.is_empty());
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn no_deadline_preserves_all_rule_findings() {
+        let bundle = test_bundle();
+        let request = test_request();
+        let report = analyze(&bundle, &request).unwrap();
+        let explicit_unlimited = analyze_with_deadline(&bundle, &request, None).unwrap();
+        let future_deadline = analyze_with_deadline(
+            &bundle,
+            &request,
+            Some(Instant::now() + Duration::from_secs(60)),
+        )
+        .unwrap();
+
+        assert_eq!(report, explicit_unlimited);
+        assert_eq!(report, future_deadline);
+        assert_eq!(report.findings.len(), 4);
+        assert_eq!(report.findings[0].rule_id, "rust.first");
+        assert_eq!(report.findings[1].rule_id, "rust.later");
+    }
+
+    #[test]
+    fn deadline_classification_does_not_hide_other_rule_errors() {
+        let timeout = check_deadline(Some(Instant::now()), "rust.first").unwrap_err();
+        let engine_error = AnalysisError::RuleEvaluation {
+            rule_id: "rust.first".into(),
+            detail: "matcher compilation failed".into(),
+        };
+
+        assert!(is_deadline_exceeded(&timeout));
+        assert!(!is_deadline_exceeded(&engine_error));
+        assert!(check_deadline(None, "rust.first").is_ok());
     }
 }

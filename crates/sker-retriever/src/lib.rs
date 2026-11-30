@@ -8,9 +8,9 @@ pub use hybrid::reciprocal_rank_fusion;
 pub use model_store::LocalVectorModelStore;
 pub use sker_schema::IntentRetriever;
 use sker_schema::{
-    ConsultQuery, ConsultResponse, ConsultResultStatus, ModelStatus, RecallTrack, RetrievalError,
-    RetrievalMode, RuleBundle, RuleEntry, RuleMatch, SearchQuery, SearchResponse, SearchStatus,
-    VectorModelStore, compute_bundle_sha256,
+    ConsultQuery, ConsultResponse, ConsultResultStatus, HashDigest, ModelStatus, RecallTrack,
+    RepoPath, RetrievalError, RetrievalMode, RuleBundle, RuleEntry, RuleId, RuleMatch, SearchQuery,
+    SearchResponse, SearchStatus, VectorModelStore, compute_bundle_sha256,
 };
 use std::sync::{Arc, Mutex};
 use tantivy::{
@@ -199,7 +199,7 @@ impl TantivyRetriever {
         &self,
         bundle: &RuleBundle,
         query: &str,
-        paths: &[String],
+        paths: &[RepoPath],
         domains: &[String],
         limit: usize,
     ) -> Result<Vec<RuleMatch>, RetrievalError> {
@@ -221,7 +221,7 @@ impl TantivyRetriever {
         &self,
         bundle: &RuleBundle,
         query: &str,
-        paths: &[String],
+        paths: &[RepoPath],
         domains: &[String],
         limit: usize,
     ) -> Result<Vec<(usize, f64)>, RetrievalError> {
@@ -303,7 +303,8 @@ impl TantivyRetriever {
             .map_err(|e| RetrievalError::IndexCorrupt {
                 detail: e.to_string(),
             })?;
-        let normalized_paths: Vec<String> = paths.iter().map(|p| normalize_path(p)).collect();
+        let normalized_paths: Vec<String> =
+            paths.iter().map(|p| normalize_path(p.as_str())).collect();
         let mut ranked = std::collections::BTreeMap::<usize, f64>::new();
         for (score, address) in hits {
             let doc: TantivyDocument =
@@ -379,12 +380,18 @@ fn compile_paths(paths: &[String]) -> Result<Vec<GlobSet>, RetrievalError> {
 
 fn as_match(rule: &RuleEntry, score: f64) -> RuleMatch {
     RuleMatch {
-        rule_id: rule.rule_id.clone(),
+        rule_id: RuleId::new(rule.rule_id.clone())
+            .expect("rule identity must satisfy RuleEntry validation"),
         title: rule.title.clone(),
         domain: rule.domain.clone(),
         severity: rule.severity,
         track: rule.track,
-        paths: rule.scope.include_paths.clone(),
+        paths: rule
+            .scope
+            .include_paths
+            .iter()
+            .map(|path| RepoPath::new(path).expect("rule scope must contain repository paths"))
+            .collect(),
         summary: rule.description.clone(),
         score,
         recall_track: Some(RecallTrack::Lexical),
@@ -394,6 +401,10 @@ fn as_match(rule: &RuleEntry, score: f64) -> RuleMatch {
 fn checksum(bundle: &RuleBundle) -> String {
     compute_bundle_sha256(&bundle.sources, &bundle.rules)
         .unwrap_or_else(|_| bundle.bundle_sha256.clone())
+}
+
+fn bundle_digest(bundle: &RuleBundle) -> HashDigest {
+    HashDigest::new(checksum(bundle)).expect("computed bundle SHA-256 must be valid")
 }
 
 impl IntentRetriever for TantivyRetriever {
@@ -431,7 +442,7 @@ impl IntentRetriever for TantivyRetriever {
                 ConsultResultStatus::Matched
             },
             matches,
-            bundle_sha256: checksum(bundle),
+            bundle_sha256: bundle_digest(bundle),
             trace: None,
             retrieval_mode: Some(RetrievalMode::Lexical),
         })
@@ -457,13 +468,12 @@ impl IntentRetriever for TantivyRetriever {
         )?;
         let rules: Vec<_> = ranked
             .into_iter()
-            .map(|matched| {
+            .filter_map(|matched| {
                 bundle
                     .rules
                     .iter()
-                    .find(|rule| rule.rule_id == matched.rule_id)
-                    .expect("retriever returns bundle rule IDs")
-                    .clone()
+                    .find(|rule| matched.rule_id.as_str() == rule.rule_id)
+                    .cloned()
             })
             .collect();
         Ok(SearchResponse {
@@ -473,7 +483,7 @@ impl IntentRetriever for TantivyRetriever {
                 SearchStatus::Matched
             },
             rules,
-            bundle_sha256: checksum(bundle),
+            bundle_sha256: bundle_digest(bundle),
             retrieval_mode: Some(RetrievalMode::Lexical),
         })
     }
@@ -516,33 +526,50 @@ impl HybridRetriever {
         }
     }
 
-    fn get_or_load_model(&self) -> Option<Arc<LoadedVectorModel>> {
-        let mut guard = self.loaded.lock().ok()?;
+    fn get_or_load_model(&self) -> Result<Option<Arc<LoadedVectorModel>>, RetrievalError> {
+        let mut guard = self
+            .loaded
+            .lock()
+            .map_err(|e| RetrievalError::IndexUnavailable {
+                detail: format!("model cache lock poisoned: {e}"),
+            })?;
         if guard.is_some() {
-            return guard.clone();
+            return Ok(guard.clone());
         }
 
-        if self.store.status() != ModelStatus::Ready {
-            return None;
+        match self.store.status() {
+            ModelStatus::NotDownloaded | ModelStatus::Corrupt => return Ok(None),
+            ModelStatus::Ready => {}
         }
 
         let weights_path = self.store.weights_path();
         let tokenizer_path = self.store.tokenizer_path();
 
-        let weights_bytes = std::fs::read(weights_path).ok()?;
-        let weights = EmbeddingWeights::from_safetensors_bytes(&weights_bytes).ok()?;
-        let tokenizer = VectorTokenizer::from_file(tokenizer_path).ok()?;
+        let weights_bytes =
+            std::fs::read(&weights_path).map_err(|e| RetrievalError::IndexUnavailable {
+                detail: format!("reading model weights {}: {e}", weights_path.display()),
+            })?;
+        let weights = EmbeddingWeights::from_safetensors_bytes(&weights_bytes).map_err(|e| {
+            RetrievalError::IndexCorrupt {
+                detail: format!("parsing model weights {}: {e}", weights_path.display()),
+            }
+        })?;
+        let tokenizer = VectorTokenizer::from_file(&tokenizer_path).map_err(|e| {
+            RetrievalError::IndexCorrupt {
+                detail: format!("loading tokenizer {}: {e}", tokenizer_path.display()),
+            }
+        })?;
 
         let loaded = Arc::new(LoadedVectorModel { weights, tokenizer });
         *guard = Some(loaded.clone());
-        Some(loaded)
+        Ok(Some(loaded))
     }
 
     fn retrieve_semantic(
         &self,
         bundle: &RuleBundle,
         query_text: &str,
-        paths: &[String],
+        paths: &[RepoPath],
         domains: &[String],
         model: &LoadedVectorModel,
     ) -> Vec<(usize, f64)> {
@@ -550,7 +577,8 @@ impl HybridRetriever {
             return Vec::new();
         };
 
-        let normalized_paths: Vec<String> = paths.iter().map(|p| normalize_path(p)).collect();
+        let normalized_paths: Vec<String> =
+            paths.iter().map(|p| normalize_path(p.as_str())).collect();
 
         let mut scored = Vec::new();
         for (idx, rule) in bundle.rules.iter().enumerate() {
@@ -598,13 +626,11 @@ impl IntentRetriever for HybridRetriever {
         bundle: &RuleBundle,
         query: &ConsultQuery,
     ) -> Result<ConsultResponse, RetrievalError> {
-        let model = self.get_or_load_model();
-        if model.is_none() {
+        let Some(model) = self.get_or_load_model()? else {
             // Model not ready: log one-time notice and gracefully fall back to lexical
             self.store.maybe_warn_fallback();
             return self.lexical.consult(bundle, query);
-        }
-        let model = model.unwrap();
+        };
 
         if query.intent.trim().is_empty() || query.paths.is_empty() {
             return Err(RetrievalError::InvalidQuery {
@@ -645,7 +671,7 @@ impl IntentRetriever for HybridRetriever {
                 ConsultResultStatus::Matched
             },
             matches: filtered_matches,
-            bundle_sha256: checksum(bundle),
+            bundle_sha256: bundle_digest(bundle),
             trace: None,
             retrieval_mode: Some(RetrievalMode::Hybrid),
         })
@@ -656,12 +682,10 @@ impl IntentRetriever for HybridRetriever {
         bundle: &RuleBundle,
         query: &SearchQuery,
     ) -> Result<SearchResponse, RetrievalError> {
-        let model = self.get_or_load_model();
-        if model.is_none() {
+        let Some(model) = self.get_or_load_model()? else {
             self.store.maybe_warn_fallback();
             return self.lexical.search(bundle, query);
-        }
-        let model = model.unwrap();
+        };
 
         if query.query.trim().is_empty() {
             return Err(RetrievalError::InvalidQuery {
@@ -691,7 +715,7 @@ impl IntentRetriever for HybridRetriever {
                 bundle
                     .rules
                     .iter()
-                    .find(|rule| rule.rule_id == matched.rule_id)
+                    .find(|rule| matched.rule_id.as_str() == rule.rule_id)
                     .cloned()
             })
             .collect();
@@ -703,7 +727,7 @@ impl IntentRetriever for HybridRetriever {
                 SearchStatus::Matched
             },
             rules,
-            bundle_sha256: checksum(bundle),
+            bundle_sha256: bundle_digest(bundle),
             retrieval_mode: Some(RetrievalMode::Hybrid),
         })
     }

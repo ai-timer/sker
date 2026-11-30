@@ -37,7 +37,7 @@ fn sample_py_rule_with_detector(detector_yaml: &str) -> RuleEntry {
         },
         signals: vec![],
         detector: None,
-        ast_rule: None,
+
         detector_content: Some(detector_yaml.into()),
         exemptions: vec![],
         overrides: vec![],
@@ -79,7 +79,7 @@ fn make_bundle(rules: Vec<RuleEntry>) -> RuleBundle {
         sources: vec![],
         rules,
         metadata: BundleMetadata {
-            created_at: "2026-11-21T00:00:00Z".into(),
+            created_at: "2026-11-21T00:00:00Z".parse().unwrap(),
             compiler_version: "0.1.0-test".into(),
         },
     }
@@ -114,7 +114,7 @@ rule:
             modified_lines: vec![],
         }],
         baseline: vec![],
-        now: "2026-11-21T00:00:00Z".into(),
+        now: "2026-11-21T00:00:00Z".parse().unwrap(),
     };
 
     let report = Analyzer.analyze(&bundle, &req).unwrap();
@@ -149,10 +149,9 @@ fn two_identical_violations_one_baseline_reports_second_line() {
             pattern: "fmt.Printf($FMT, $$$ARGS)".into(),
             engine: None,
             detector: None,
-            ast_rule: None,
         }],
         detector: None,
-        ast_rule: None,
+
         detector_content: None,
         exemptions: vec![],
         overrides: vec![],
@@ -203,7 +202,7 @@ fn two_identical_violations_one_baseline_reports_second_line() {
             modified_lines: vec![],
         }],
         baseline: vec![],
-        now: "2026-11-21T00:00:00Z".into(),
+        now: "2026-11-21T00:00:00Z".parse().unwrap(),
     };
     let baseline_items = generate_baseline(&bundle, &freeze_req).unwrap();
     assert_eq!(baseline_items.len(), 1);
@@ -225,7 +224,7 @@ fn two_identical_violations_one_baseline_reports_second_line() {
             modified_lines: vec![],
         }],
         baseline: baseline_items,
-        now: "2026-11-21T00:00:00Z".into(),
+        now: "2026-11-21T00:00:00Z".parse().unwrap(),
     };
 
     let report = Analyzer.analyze(&bundle, &check_req).unwrap();
@@ -257,7 +256,7 @@ fn expired_incident_hotfix_downgrades_to_warning_with_lifecycle_notice() {
     rule.lifecycle = Lifecycle {
         kind: LifecycleKind::IncidentHotfix,
         cooldown_hours: None,
-        hotfix_expires_at: Some("2026-01-01T00:00:00Z".into()),
+        hotfix_expires_at: Some("2026-01-01T00:00:00Z".parse().unwrap()),
         review_by: None,
     };
     let bundle = make_bundle(vec![rule]);
@@ -279,7 +278,7 @@ fn expired_incident_hotfix_downgrades_to_warning_with_lifecycle_notice() {
         }],
         baseline: vec![],
         // now is after hotfix_expires_at
-        now: "2026-11-21T00:00:00Z".into(),
+        now: "2026-11-21T00:00:00Z".parse().unwrap(),
     };
 
     let report = Analyzer.analyze(&bundle, &req).unwrap();
@@ -334,16 +333,15 @@ fn semantic_verdict_four_states_validation() {
             pattern: "fn handle()".into(),
             engine: None,
             detector: None,
-            ast_rule: None,
         }],
         detector: None,
-        ast_rule: None,
+
         detector_content: None,
         exemptions: vec![Exemption {
             exemption_id: "ex1".into(),
             paths: vec!["src/service.rs".into()],
             reason: "Legacy service exempted".into(),
-            expires_at: "2099-01-01T00:00:00Z".into(),
+            expires_at: "2099-01-01T00:00:00Z".parse().unwrap(),
             approved_by: "sec-team".into(),
         }],
         overrides: vec![],
@@ -366,32 +364,32 @@ fn semantic_verdict_four_states_validation() {
     let build_cred = |verdict: SemanticVerdict| {
         let mut c = AgentCredential {
             schema_version: "sker.agent-credential/v1".into(),
-            bundle_sha256: bundle.bundle_sha256.clone(),
-            diff_tree_hash: compute_diff_tree_hash(&diff),
+            bundle_sha256: HashDigest::new(bundle.bundle_sha256.clone()).unwrap(),
+            diff_tree_hash: HashDigest::new(compute_diff_tree_hash(&diff)).unwrap(),
             consult_trace: vec![],
             semantic_verdicts: vec![verdict],
             issuer: CredentialIssuer::LocalCli,
-            created_at: "2026-11-21T00:00:00Z".into(),
-            credential_blake3: String::new(),
+            created_at: "2026-11-21T00:00:00Z".parse().unwrap(),
+            credential_blake3: HashDigest::new("0".repeat(64)).unwrap(),
         };
-        c.credential_blake3 = credential_blake3(&c).unwrap();
+        c.credential_blake3 = HashDigest::new(credential_blake3(&c).unwrap()).unwrap();
         c
     };
 
     // 1. Comply: valid evidence
     let c_comply = build_cred(SemanticVerdict {
-        rule_id: "sem.audit".into(),
+        rule_id: RuleId::new("sem.audit").unwrap(),
         state: SemanticVerdictState::Comply,
         declaration: "Checked logic and verified compliance".into(),
         rationale_digest: None,
-        evidence_path: Some("src/service.rs".into()),
+        evidence_path: Some(RepoPath::new("src/service.rs").unwrap()),
         evidence_line: Some(1),
     });
     assert!(
         verify_credential_with_context(
             &c_comply,
-            &c_comply.bundle_sha256,
-            &c_comply.diff_tree_hash,
+            c_comply.bundle_sha256.as_str(),
+            c_comply.diff_tree_hash.as_str(),
             &["sem.audit".into()],
             Some(&diff),
             Some(&bundle),
@@ -401,18 +399,18 @@ fn semantic_verdict_four_states_validation() {
 
     // 1b. Comply: evidence line not in diff -> rejected
     let c_bad_line = build_cred(SemanticVerdict {
-        rule_id: "sem.audit".into(),
+        rule_id: RuleId::new("sem.audit").unwrap(),
         state: SemanticVerdictState::Comply,
         declaration: "Checked logic".into(),
         rationale_digest: None,
-        evidence_path: Some("src/service.rs".into()),
+        evidence_path: Some(RepoPath::new("src/service.rs").unwrap()),
         evidence_line: Some(99),
     });
     assert!(matches!(
         verify_credential_with_context(
             &c_bad_line,
-            &c_bad_line.bundle_sha256,
-            &c_bad_line.diff_tree_hash,
+            c_bad_line.bundle_sha256.as_str(),
+            c_bad_line.diff_tree_hash.as_str(),
             &["sem.audit".into()],
             Some(&diff),
             Some(&bundle),
@@ -422,7 +420,7 @@ fn semantic_verdict_four_states_validation() {
 
     // 2. NotTriggeredInLogic: non-empty explanation
     let c_not_trig = build_cred(SemanticVerdict {
-        rule_id: "sem.audit".into(),
+        rule_id: RuleId::new("sem.audit").unwrap(),
         state: SemanticVerdictState::NotTriggeredInLogic,
         declaration: "Code path is dead / test only".into(),
         rationale_digest: None,
@@ -432,8 +430,8 @@ fn semantic_verdict_four_states_validation() {
     assert!(
         verify_credential_with_context(
             &c_not_trig,
-            &c_not_trig.bundle_sha256,
-            &c_not_trig.diff_tree_hash,
+            c_not_trig.bundle_sha256.as_str(),
+            c_not_trig.diff_tree_hash.as_str(),
             &["sem.audit".into()],
             Some(&diff),
             Some(&bundle),
@@ -443,7 +441,7 @@ fn semantic_verdict_four_states_validation() {
 
     // 2b. NotTriggeredInLogic: empty explanation -> rejected
     let c_empty_trig = build_cred(SemanticVerdict {
-        rule_id: "sem.audit".into(),
+        rule_id: RuleId::new("sem.audit").unwrap(),
         state: SemanticVerdictState::NotTriggeredInLogic,
         declaration: "   ".into(),
         rationale_digest: None,
@@ -453,8 +451,8 @@ fn semantic_verdict_four_states_validation() {
     assert!(matches!(
         verify_credential_with_context(
             &c_empty_trig,
-            &c_empty_trig.bundle_sha256,
-            &c_empty_trig.diff_tree_hash,
+            c_empty_trig.bundle_sha256.as_str(),
+            c_empty_trig.diff_tree_hash.as_str(),
             &["sem.audit".into()],
             Some(&diff),
             Some(&bundle),
@@ -464,18 +462,18 @@ fn semantic_verdict_four_states_validation() {
 
     // 3. Exempt: path matches rule.exemptions
     let c_exempt = build_cred(SemanticVerdict {
-        rule_id: "sem.audit".into(),
+        rule_id: RuleId::new("sem.audit").unwrap(),
         state: SemanticVerdictState::Exempt,
         declaration: "Covered by ex1 exemption".into(),
         rationale_digest: None,
-        evidence_path: Some("src/service.rs".into()),
+        evidence_path: Some(RepoPath::new("src/service.rs").unwrap()),
         evidence_line: None,
     });
     assert!(
         verify_credential_with_context(
             &c_exempt,
-            &c_exempt.bundle_sha256,
-            &c_exempt.diff_tree_hash,
+            c_exempt.bundle_sha256.as_str(),
+            c_exempt.diff_tree_hash.as_str(),
             &["sem.audit".into()],
             Some(&diff),
             Some(&bundle),
@@ -485,18 +483,18 @@ fn semantic_verdict_four_states_validation() {
 
     // 3b. Exempt: path not in exemptions -> rejected
     let c_bad_exempt = build_cred(SemanticVerdict {
-        rule_id: "sem.audit".into(),
+        rule_id: RuleId::new("sem.audit").unwrap(),
         state: SemanticVerdictState::Exempt,
         declaration: "False exemption claim".into(),
         rationale_digest: None,
-        evidence_path: Some("src/unexempted.rs".into()),
+        evidence_path: Some(RepoPath::new("src/unexempted.rs").unwrap()),
         evidence_line: None,
     });
     assert!(matches!(
         verify_credential_with_context(
             &c_bad_exempt,
-            &c_bad_exempt.bundle_sha256,
-            &c_bad_exempt.diff_tree_hash,
+            c_bad_exempt.bundle_sha256.as_str(),
+            c_bad_exempt.diff_tree_hash.as_str(),
             &["sem.audit".into()],
             Some(&diff),
             Some(&bundle),
@@ -506,7 +504,7 @@ fn semantic_verdict_four_states_validation() {
 
     // 4. Escalate: must return RequiresEscalation
     let c_escalate = build_cred(SemanticVerdict {
-        rule_id: "sem.audit".into(),
+        rule_id: RuleId::new("sem.audit").unwrap(),
         state: SemanticVerdictState::Escalate,
         declaration: "Ambiguous policy, requesting human security architect review".into(),
         rationale_digest: None,
@@ -516,8 +514,8 @@ fn semantic_verdict_four_states_validation() {
     assert!(matches!(
         verify_credential_with_context(
             &c_escalate,
-            &c_escalate.bundle_sha256,
-            &c_escalate.diff_tree_hash,
+            c_escalate.bundle_sha256.as_str(),
+            c_escalate.diff_tree_hash.as_str(),
             &["sem.audit".into()],
             Some(&diff),
             Some(&bundle),

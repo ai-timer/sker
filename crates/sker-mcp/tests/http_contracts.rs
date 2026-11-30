@@ -27,7 +27,7 @@ fn sample_bundle() -> Arc<RuleBundle> {
         sources: vec![lock],
         rules: vec![rule],
         metadata: BundleMetadata {
-            created_at: "2026-11-25T00:00:00Z".into(),
+            created_at: "2026-11-25T00:00:00Z".parse().unwrap(),
             compiler_version: "test".into(),
         },
     })
@@ -164,6 +164,35 @@ async fn test_http_endpoint_serves_readonly_tools_and_rejects_write_tools() {
     .to_string();
 
     let (status, _) = send_request(addr, "POST", "/mcp", "127.0.0.1", None, &capture_body).await;
+    assert_eq!(status, 405);
+
+    // 6. JSON-RPC Batch containing a write tool returns 405 Method Not Allowed
+    let batch_body = json!([
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "sker_consult",
+                "arguments": {
+                    "intent": "fmt printf",
+                    "paths": ["services/api/main.go"]
+                }
+            }
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "sker_attest",
+                "arguments": {}
+            }
+        }
+    ])
+    .to_string();
+
+    let (status, _) = send_request(addr, "POST", "/mcp", "127.0.0.1", None, &batch_body).await;
     assert_eq!(status, 405);
 }
 

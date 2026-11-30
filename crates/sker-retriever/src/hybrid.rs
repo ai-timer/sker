@@ -1,5 +1,5 @@
 //! Reciprocal Rank Fusion (RRF) combining Tantivy BM25 lexical recall and dense vector semantic recall.
-use sker_schema::{RecallTrack, RuleBundle, RuleEntry, RuleMatch};
+use sker_schema::{RecallTrack, RepoPath, RuleBundle, RuleEntry, RuleId, RuleMatch};
 use std::collections::{BTreeMap, HashSet};
 
 pub const DEFAULT_RRF_K: usize = 60;
@@ -112,12 +112,18 @@ pub fn reciprocal_rank_fusion(
 
 fn as_hybrid_match(rule: &RuleEntry, score: f64, track: RecallTrack) -> RuleMatch {
     RuleMatch {
-        rule_id: rule.rule_id.clone(),
+        rule_id: RuleId::new(rule.rule_id.clone())
+            .expect("rule identity must satisfy RuleEntry validation"),
         title: rule.title.clone(),
         domain: rule.domain.clone(),
         severity: rule.severity,
         track: rule.track,
-        paths: rule.scope.include_paths.clone(),
+        paths: rule
+            .scope
+            .include_paths
+            .iter()
+            .map(|path| RepoPath::new(path).expect("rule scope must contain repository paths"))
+            .collect(),
         summary: rule.description.clone(),
         score,
         recall_track: Some(track),
@@ -153,7 +159,7 @@ mod tests {
             sources: vec![lock],
             rules,
             metadata: BundleMetadata {
-                created_at: "2026-11-25T00:00:00Z".into(),
+                created_at: "2026-11-25T00:00:00Z".parse().unwrap(),
                 compiler_version: "test".into(),
             },
         }
@@ -177,13 +183,19 @@ mod tests {
 
         assert_eq!(matches.len(), 3);
         // rule-1 was in both, so its RRF score should be highest
-        assert_eq!(matches[0].rule_id, "rule-1");
+        assert_eq!(matches[0].rule_id.as_str(), "rule-1");
         assert_eq!(matches[0].recall_track, Some(RecallTrack::Both));
 
-        let r0 = matches.iter().find(|m| m.rule_id == "rule-0").unwrap();
+        let r0 = matches
+            .iter()
+            .find(|m| m.rule_id.as_str() == "rule-0")
+            .unwrap();
         assert_eq!(r0.recall_track, Some(RecallTrack::Lexical));
 
-        let r2 = matches.iter().find(|m| m.rule_id == "rule-2").unwrap();
+        let r2 = matches
+            .iter()
+            .find(|m| m.rule_id.as_str() == "rule-2")
+            .unwrap();
         assert_eq!(r2.recall_track, Some(RecallTrack::Semantic));
 
         // Test limit truncation preserves all lexical hits

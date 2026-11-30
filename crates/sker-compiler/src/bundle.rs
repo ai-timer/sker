@@ -1,6 +1,6 @@
 use crate::merge::merge;
 use sker_schema::{
-    BundleMetadata, CompileError, CompileRequest, RuleBundle, compute_bundle_sha256,
+    BundleMetadata, CompileError, CompileRequest, RuleBundle, Timestamp, compute_bundle_sha256,
 };
 
 /// Stateless compiler implementing the schema crate's canonical boundary trait.
@@ -21,7 +21,7 @@ pub fn compile(request: &CompileRequest) -> Result<RuleBundle, CompileError> {
         sources,
         rules,
         metadata: BundleMetadata {
-            created_at: "1970-01-01T00:00:00Z".into(),
+            created_at: Timestamp::from_unix_secs(0).expect("unix epoch is valid"),
             compiler_version: request.compiler_version.clone(),
         },
     };

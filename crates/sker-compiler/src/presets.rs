@@ -271,7 +271,16 @@ impl PresetCatalog for EmbeddedPresetCatalog {
                     .iter()
                     .filter_map(|r| {
                         let rule: Result<RuleEntry, _> = serde_yaml_ng::from_str(r.content);
-                        rule.ok().map(|e| e.rule_id)
+                        match rule {
+                            Ok(e) => Some(e.rule_id),
+                            Err(err) => {
+                                eprintln!(
+                                    "Warning: failed to parse embedded preset rule {}: {err}",
+                                    r.rel_path
+                                );
+                                None
+                            }
+                        }
                     })
                     .collect();
 

@@ -1,5 +1,11 @@
-use sker_schema::{AnalysisError, DiffEntry, DiffStatus};
-use std::{collections::BTreeSet, fs, path::Path, process::Command};
+use gix::bstr::{BString, ByteSlice};
+use gix_imara_diff::{Algorithm, Diff, InternedInput};
+use sker_schema::{AnalysisError, DiffEntry, DiffStatus, normalize_repo_path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    path::Path,
+};
 
 pub const EMPTY_TREE_SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -10,9 +16,13 @@ pub struct DiffResult {
     pub head_revision: String,
 }
 
+type BlobEntry = (Vec<u8>, u32);
+
 pub fn is_sker_internal_path(path: &str) -> bool {
-    let p = path.replace('\\', "/");
-    let p = p.trim_start_matches("./");
+    let Ok(path) = normalize_repo_path(path) else {
+        return false;
+    };
+    let p = path.as_str();
     p.starts_with(".sker/bundle.")
         || p == ".sker/baseline.json"
         || p == ".sker/credential.json"
@@ -31,157 +41,56 @@ pub fn is_sker_internal_path(path: &str) -> bool {
 ///   3) If workspace is clean, fall back to `parent..HEAD` (or empty-tree if root commit).
 /// - CI mode (`--ci`, no `--base`): diff `parent..HEAD`; falls back safely to empty tree if root or shallow.
 pub fn compute_diff(root: &str, base: Option<&str>, ci: bool) -> Result<DiffResult, AnalysisError> {
+    let repo = open_repository(root)?;
+    let head = head_commit(&repo)?;
+    let head_revision = head
+        .as_ref()
+        .map(|commit| commit.id().to_string())
+        .unwrap_or_else(|| "HEAD".into());
+
     if let Some(rev) = base {
-        // Explicit base revision specified
-        let check_out = Command::new("git")
-            .current_dir(root)
-            .args(["rev-parse", "--verify", rev])
-            .output()
-            .map_err(|e| AnalysisError::DiffUnavailable {
-                detail: format!("failed to invoke git: {e}"),
-            })?;
-        if !check_out.status.success() {
-            return Err(AnalysisError::DiffUnavailable {
-                detail: format!("unknown or invalid base revision '{rev}'"),
-            });
-        }
-        let resolved_base = String::from_utf8_lossy(&check_out.stdout)
-            .trim()
-            .to_string();
-
+        let resolved_base = resolve_commit(&repo, rev)?;
         if ci {
-            let entries = extract_diff(root, &resolved_base, "HEAD")?;
+            if head.is_none() {
+                return Err(diff_unavailable("HEAD does not resolve to a commit"));
+            }
+            let entries = extract_diff_with_repository(&repo, &resolved_base, "HEAD")?;
             return Ok(DiffResult {
                 entries,
-                base_revision: rev.to_string(),
-                head_revision: "HEAD".to_string(),
-            });
-        } else {
-            // Local mode with explicit base: overlay working tree changes if any
-            let tree_entries = extract_diff(root, &resolved_base, "HEAD").unwrap_or_default();
-            let dirty_files = get_workspace_changed_files(root)?;
-            if dirty_files.is_empty() {
-                return Ok(DiffResult {
-                    entries: tree_entries,
-                    base_revision: rev.to_string(),
-                    head_revision: "HEAD".to_string(),
-                });
-            }
-
-            // Overlay working tree changes on top of base diff
-            let mut entry_map: std::collections::BTreeMap<String, DiffEntry> = tree_entries
-                .into_iter()
-                .map(|e| (e.path.clone(), e))
-                .collect();
-
-            for path in dirty_files {
-                let full_path = Path::new(root).join(&path);
-                let (new_blob, new_mode) = if full_path.is_file() {
-                    (fs::read(&full_path).unwrap_or_default(), Some(0o100644))
-                } else {
-                    (Vec::new(), None)
-                };
-
-                let (old_blob, old_mode) = get_blob_at_rev(root, &resolved_base, &path);
-                if old_blob == new_blob {
-                    entry_map.remove(&path);
-                    continue;
-                }
-
-                let status = if old_blob.is_empty() && !new_blob.is_empty() {
-                    DiffStatus::Added
-                } else if !old_blob.is_empty() && new_blob.is_empty() {
-                    DiffStatus::Deleted
-                } else {
-                    DiffStatus::Modified
-                };
-
-                let (added_lines, modified_lines) = line_changes(&old_blob, &new_blob);
-                entry_map.insert(
-                    path.clone(),
-                    DiffEntry {
-                        path,
-                        status,
-                        old_mode,
-                        new_mode,
-                        old_blob,
-                        new_blob,
-                        added_lines,
-                        modified_lines,
-                    },
-                );
-            }
-
-            let mut entries: Vec<DiffEntry> = entry_map.into_values().collect();
-            entries.sort_by(|a, b| a.path.cmp(&b.path));
-            return Ok(DiffResult {
-                entries,
-                base_revision: rev.to_string(),
-                head_revision: "working-tree".to_string(),
+                base_revision: rev.into(),
+                head_revision: "HEAD".into(),
             });
         }
+
+        let mut tree_entries = if head.is_some() {
+            extract_diff_with_repository(&repo, &resolved_base, "HEAD")?
+        } else {
+            Vec::new()
+        };
+        let dirty_files = workspace_changed_files(&repo)?;
+        if dirty_files.is_empty() {
+            return Ok(DiffResult {
+                entries: tree_entries,
+                base_revision: rev.into(),
+                head_revision,
+            });
+        }
+        overlay_worktree(&repo, &resolved_base, dirty_files, &mut tree_entries)?;
+        return Ok(DiffResult {
+            entries: tree_entries,
+            base_revision: rev.into(),
+            head_revision: "working-tree".into(),
+        });
     }
 
-    // No explicit base: check if HEAD exists
-    let head_check = Command::new("git")
-        .current_dir(root)
-        .args(["rev-parse", "--verify", "HEAD"])
-        .output()
-        .map_err(|e| AnalysisError::DiffUnavailable {
-            detail: format!("failed to invoke git: {e}"),
-        })?;
-    let head_exists = head_check.status.success();
-
     if !ci {
-        // Local mode: detect working tree modifications/untracked files
-        let dirty_files = get_workspace_changed_files(root)?;
+        let dirty_files = workspace_changed_files(&repo)?;
         if !dirty_files.is_empty() {
-            // Working tree has changes: scan working tree against HEAD (or empty tree if unborn)
-            let base_rev = if head_exists { "HEAD" } else { EMPTY_TREE_SHA };
-
-            let mut entries = Vec::new();
-            for path in dirty_files {
-                let full_path = Path::new(root).join(&path);
-                let (new_blob, new_mode) = if full_path.is_file() {
-                    (fs::read(&full_path).unwrap_or_default(), Some(0o100644))
-                } else {
-                    (Vec::new(), None)
-                };
-
-                let (old_blob, old_mode) = if head_exists {
-                    get_blob_at_rev(root, base_rev, &path)
-                } else {
-                    (Vec::new(), None)
-                };
-
-                if old_blob == new_blob {
-                    continue;
-                }
-
-                let status = if old_blob.is_empty() && !new_blob.is_empty() {
-                    DiffStatus::Added
-                } else if !old_blob.is_empty() && new_blob.is_empty() {
-                    DiffStatus::Deleted
-                } else {
-                    DiffStatus::Modified
-                };
-
-                let (added_lines, modified_lines) = line_changes(&old_blob, &new_blob);
-                entries.push(DiffEntry {
-                    path,
-                    status,
-                    old_mode,
-                    new_mode,
-                    old_blob,
-                    new_blob,
-                    added_lines,
-                    modified_lines,
-                });
-            }
-            entries.sort_by(|a, b| a.path.cmp(&b.path));
+            let base_revision = if head.is_some() { "HEAD" } else { "empty-tree" };
+            let entries = worktree_diff(&repo, base_revision, dirty_files)?;
             return Ok(DiffResult {
                 entries,
-                base_revision: if head_exists {
+                base_revision: if head.is_some() {
                     "HEAD".into()
                 } else {
                     "empty-tree".into()
@@ -189,47 +98,9 @@ pub fn compute_diff(root: &str, base: Option<&str>, ci: bool) -> Result<DiffResu
                 head_revision: "working-tree".into(),
             });
         }
-
-        // Workspace is completely clean: fall back to parent..HEAD or empty tree if root commit
-        if !head_exists {
-            return Ok(DiffResult {
-                entries: Vec::new(),
-                base_revision: "empty-tree".into(),
-                head_revision: "HEAD".into(),
-            });
-        }
-
-        let parent_check = Command::new("git")
-            .current_dir(root)
-            .args(["rev-parse", "--verify", "HEAD^"])
-            .output()
-            .map_err(|e| AnalysisError::DiffUnavailable {
-                detail: format!("failed to invoke git: {e}"),
-            })?;
-
-        if parent_check.status.success() {
-            let parent_rev = String::from_utf8_lossy(&parent_check.stdout)
-                .trim()
-                .to_string();
-            let entries = extract_diff(root, &parent_rev, "HEAD")?;
-            return Ok(DiffResult {
-                entries,
-                base_revision: parent_rev,
-                head_revision: "HEAD".into(),
-            });
-        } else {
-            // Root commit (no parent): diff empty tree vs HEAD safely
-            let entries = extract_diff(root, EMPTY_TREE_SHA, "HEAD")?;
-            return Ok(DiffResult {
-                entries,
-                base_revision: "empty-tree".into(),
-                head_revision: "HEAD".into(),
-            });
-        }
     }
 
-    // CI mode (ci: true, base: None)
-    if !head_exists {
+    if head.is_none() {
         return Ok(DiffResult {
             entries: Vec::new(),
             base_revision: "empty-tree".into(),
@@ -237,158 +108,364 @@ pub fn compute_diff(root: &str, base: Option<&str>, ci: bool) -> Result<DiffResu
         });
     }
 
-    let parent_check = Command::new("git")
-        .current_dir(root)
-        .args(["rev-parse", "--verify", "HEAD^"])
-        .output()
-        .map_err(|e| AnalysisError::DiffUnavailable {
-            detail: format!("failed to invoke git: {e}"),
-        })?;
-
-    if parent_check.status.success() {
-        let parent_rev = String::from_utf8_lossy(&parent_check.stdout)
-            .trim()
-            .to_string();
-        let entries = extract_diff(root, &parent_rev, "HEAD")?;
-        Ok(DiffResult {
-            entries,
-            base_revision: parent_rev,
-            head_revision: "HEAD".into(),
-        })
-    } else {
-        // Root commit or shallow clone missing parent: safe empty tree fallback
-        let entries = extract_diff(root, EMPTY_TREE_SHA, "HEAD")?;
-        Ok(DiffResult {
-            entries,
-            base_revision: "empty-tree".into(),
-            head_revision: "HEAD".into(),
-        })
-    }
+    let base_revision = head
+        .as_ref()
+        .and_then(|commit| commit.parent_ids().next())
+        .and_then(|parent| repo.find_commit(parent).ok())
+        .map(|parent| parent.id().to_string())
+        .unwrap_or_else(|| "empty-tree".into());
+    let entries = extract_diff_with_repository(&repo, &base_revision, "HEAD")?;
+    Ok(DiffResult {
+        entries,
+        base_revision,
+        head_revision: "HEAD".into(),
+    })
 }
 
 pub fn get_workspace_changed_files(root: &str) -> Result<Vec<String>, AnalysisError> {
-    let output = Command::new("git")
-        .current_dir(root)
-        .args(["status", "--porcelain=v1", "-z", "-uall"])
-        .output()
-        .map_err(|e| AnalysisError::DiffUnavailable {
-            detail: format!("git status error: {e}"),
-        })?;
+    workspace_changed_files(&open_repository(root)?)
+}
 
-    if !output.status.success() {
-        return Err(AnalysisError::DiffUnavailable {
-            detail: format!(
-                "git status failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ),
-        });
+pub fn get_tracked_files(root: &str) -> Result<Vec<String>, AnalysisError> {
+    let repo = open_repository(root)?;
+    let index = repo.index_or_empty().map_err(gix_error)?;
+    let mut paths = BTreeSet::new();
+    for entry in index.entries() {
+        let path = normalize_path(entry.path(&index).to_str_lossy().as_ref())?;
+        paths.insert(path);
     }
+    Ok(paths.into_iter().collect())
+}
 
-    let mut changed = BTreeSet::new();
-    let bytes = &output.stdout;
-    let mut i = 0;
-    while i < bytes.len() {
-        let end = bytes[i..]
-            .iter()
-            .position(|&b| b == 0)
-            .map(|pos| i + pos)
-            .unwrap_or(bytes.len());
-        let item = &bytes[i..end];
-        i = end + 1;
-        if item.len() < 3 {
-            continue;
-        }
+pub fn list_commits_in_range(
+    root: &str,
+    from: &str,
+    to: &str,
+) -> Result<Vec<String>, AnalysisError> {
+    let repo = open_repository(root)?;
+    let from_id = resolve_commit(&repo, from)?;
+    let to_id = resolve_commit(&repo, to)?;
+    let to_id = repo
+        .rev_parse_single(to_id.as_str())
+        .map_err(gix_error)?
+        .detach();
+    let from_id = repo
+        .rev_parse_single(from_id.as_str())
+        .map_err(gix_error)?
+        .detach();
+    let walk = repo
+        .rev_walk([to_id])
+        .with_hidden([from_id])
+        .selected(|_| true)
+        .map_err(gix_error)?;
+    let mut commits = Vec::new();
+    for info in walk {
+        commits.push(info.map_err(gix_error)?.id.to_string());
+    }
+    Ok(commits)
+}
 
-        let status_code = &item[0..2];
-        let path_bytes = &item[3..];
-        let path = String::from_utf8_lossy(path_bytes).into_owned();
+pub fn get_blob_at_rev(
+    root: &str,
+    rev: &str,
+    path: &str,
+) -> Result<Option<BlobEntry>, AnalysisError> {
+    let repo = open_repository(root)?;
+    let path = normalize_path(path)?;
+    blob_at_revision(&repo, rev, &path)
+}
 
-        let actual_path = if status_code.contains(&b'R') || status_code.contains(&b'C') {
-            if i < bytes.len() {
-                let next_end = bytes[i..]
-                    .iter()
-                    .position(|&b| b == 0)
-                    .map(|pos| i + pos)
-                    .unwrap_or(bytes.len());
-                let dest_bytes = &bytes[i..next_end];
-                i = next_end + 1;
-                String::from_utf8_lossy(dest_bytes).into_owned()
+fn open_repository(root: &str) -> Result<gix::Repository, AnalysisError> {
+    gix::open_opts(root, gix::open::Options::isolated())
+        .or_else(|_| gix::discover(root))
+        .map_err(|error| AnalysisError::RepositoryUnavailable {
+            detail: error.to_string(),
+        })
+}
+
+fn head_commit(repo: &gix::Repository) -> Result<Option<gix::Commit<'_>>, AnalysisError> {
+    match repo.head_commit() {
+        Ok(commit) => Ok(Some(commit)),
+        Err(error) => {
+            let head = repo.head().map_err(gix_error)?;
+            if head.is_unborn() {
+                Ok(None)
             } else {
-                path
+                Err(diff_unavailable(format!("resolving HEAD: {error}")))
             }
-        } else {
-            path
-        };
-
-        if !is_sker_internal_path(&actual_path) {
-            changed.insert(actual_path);
         }
     }
+}
 
+fn resolve_commit(repo: &gix::Repository, rev: &str) -> Result<String, AnalysisError> {
+    if is_empty_tree(rev) {
+        return Ok("empty-tree".into());
+    }
+    let id = repo
+        .rev_parse_single(rev)
+        .and_then(|id| id.object())
+        .map_err(|error| diff_unavailable(format!("resolving revision '{rev}': {error}")))?;
+    let commit = id
+        .peel_to_commit()
+        .map_err(|error| diff_unavailable(format!("peeling revision '{rev}': {error}")))?;
+    Ok(commit.id().detach().to_string())
+}
+
+fn workspace_changed_files(repo: &gix::Repository) -> Result<Vec<String>, AnalysisError> {
+    let status = repo
+        .status(gix::progress::Discard)
+        .map_err(gix_error)?
+        .untracked_files(gix::status::UntrackedFiles::Files)
+        .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled);
+    let iterator = status.into_iter(Vec::<BString>::new()).map_err(gix_error)?;
+    let mut changed = BTreeSet::new();
+    for item in iterator {
+        let item = item.map_err(gix_error)?;
+        insert_changed_path(&mut changed, item.location().to_str_lossy().as_ref())?;
+    }
     Ok(changed.into_iter().collect())
 }
 
-fn get_blob_at_rev(root: &str, rev: &str, path: &str) -> (Vec<u8>, Option<u32>) {
-    let output = Command::new("git")
-        .current_dir(root)
-        .args(["show", &format!("{rev}:{path}")])
-        .output();
-    match output {
-        Ok(out) if out.status.success() => (out.stdout, Some(0o100644)),
-        _ => (Vec::new(), None),
+fn insert_changed_path(paths: &mut BTreeSet<String>, path: &str) -> Result<(), AnalysisError> {
+    let path = normalize_path(path)?;
+    if !is_sker_internal_path(&path) {
+        paths.insert(path);
+    }
+    Ok(())
+}
+
+fn normalize_path(path: &str) -> Result<String, AnalysisError> {
+    normalize_repo_path(path).map_err(|error| AnalysisError::DiffUnavailable {
+        detail: error.to_string(),
+    })
+}
+
+fn worktree_diff(
+    repo: &gix::Repository,
+    base_revision: &str,
+    paths: Vec<String>,
+) -> Result<Vec<DiffEntry>, AnalysisError> {
+    let mut entries = Vec::new();
+    overlay_worktree(repo, base_revision, paths, &mut entries)?;
+    Ok(entries)
+}
+
+fn overlay_worktree(
+    repo: &gix::Repository,
+    base_revision: &str,
+    paths: Vec<String>,
+    entries: &mut Vec<DiffEntry>,
+) -> Result<(), AnalysisError> {
+    let mut entry_map: BTreeMap<String, DiffEntry> = entries
+        .drain(..)
+        .map(|entry| (entry.path.clone(), entry))
+        .collect();
+    let (mut filter_pipeline, index) = repo.filter_pipeline(None).map_err(gix_error)?;
+    for path in paths {
+        let old = blob_at_revision(repo, base_revision, &path)?;
+        let new = worktree_blob(repo, &path, &mut filter_pipeline, &index)?;
+        if old == new {
+            entry_map.remove(&path);
+            continue;
+        }
+        let status = match (&old, &new) {
+            (None, Some(_)) => DiffStatus::Added,
+            (Some(_), None) => DiffStatus::Deleted,
+            (Some(_), Some(_)) => DiffStatus::Modified,
+            (None, None) => continue,
+        };
+        let old_mode = old.as_ref().map(|entry| entry.1);
+        let new_mode = new.as_ref().map(|entry| entry.1);
+        let old_blob = old.map(|entry| entry.0).unwrap_or_default();
+        let new_blob = new.map(|entry| entry.0).unwrap_or_default();
+        let (added_lines, modified_lines) = line_changes(&old_blob, &new_blob);
+        entry_map.insert(
+            path.clone(),
+            DiffEntry {
+                path,
+                status,
+                old_mode,
+                new_mode,
+                old_blob,
+                new_blob,
+                added_lines,
+                modified_lines,
+            },
+        );
+    }
+    *entries = entry_map.into_values().collect();
+    Ok(())
+}
+
+fn blob_at_revision(
+    repo: &gix::Repository,
+    rev: &str,
+    path: &str,
+) -> Result<Option<BlobEntry>, AnalysisError> {
+    if is_empty_tree(rev) {
+        return Ok(None);
+    }
+    let id = repo.rev_parse_single(rev).map_err(gix_error)?;
+    let commit = id
+        .object()
+        .and_then(|object| object.peel_to_commit())
+        .map_err(gix_error)?;
+    let mut tree = commit.tree().map_err(gix_error)?;
+    let Some(entry) = tree.peel_to_entry_by_path(path).map_err(gix_error)? else {
+        return Ok(None);
+    };
+    let mode = entry.mode().value() as u32;
+    if !is_blob_mode(mode) {
+        return Ok(None);
+    }
+    let blob = repo.find_blob(entry.id()).map_err(gix_error)?;
+    Ok(Some((blob.data.clone(), mode)))
+}
+
+fn worktree_blob(
+    repo: &gix::Repository,
+    path: &str,
+    filter_pipeline: &mut gix::filter::Pipeline<'_>,
+    index: &gix::worktree::IndexPersistedOrInMemory,
+) -> Result<Option<BlobEntry>, AnalysisError> {
+    let worktree = repo
+        .workdir()
+        .ok_or_else(|| diff_unavailable("repository has no working tree"))?;
+    let relative_path = Path::new(path);
+    let mut parent_path = worktree.to_path_buf();
+    for component in relative_path
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+    {
+        parent_path.push(component.as_os_str());
+        let metadata = match fs::symlink_metadata(&parent_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(diff_unavailable(format!(
+                    "reading worktree parent {}: {error}",
+                    parent_path.display()
+                )));
+            }
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Ok(None);
+        }
+    }
+    let canonical_worktree = fs::canonicalize(worktree)
+        .map_err(|error| diff_unavailable(format!("canonicalizing worktree: {error}")))?;
+    let canonical_parent = fs::canonicalize(&parent_path)
+        .map_err(|error| diff_unavailable(format!("canonicalizing worktree parent: {error}")))?;
+    if !canonical_parent.starts_with(&canonical_worktree) {
+        return Ok(None);
+    }
+
+    let full_path = worktree.join(relative_path);
+    let metadata = match fs::symlink_metadata(&full_path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(diff_unavailable(format!("reading {full_path:?}: {error}"))),
+    };
+    if metadata.file_type().is_symlink() {
+        let target = fs::read_link(&full_path)
+            .map_err(|error| diff_unavailable(format!("reading link {full_path:?}: {error}")))?;
+        #[cfg(unix)]
+        let bytes = {
+            use std::os::unix::ffi::OsStrExt;
+            target.as_os_str().as_bytes().to_vec()
+        };
+        #[cfg(not(unix))]
+        let bytes = target.to_string_lossy().into_owned().into_bytes();
+        return Ok(Some((bytes, 0o120000)));
+    }
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+
+    let file = File::open(&full_path)
+        .map_err(|error| diff_unavailable(format!("reading {full_path:?}: {error}")))?;
+    let index_state = match index {
+        gix::worktree::IndexPersistedOrInMemory::Persisted(index) => index,
+        gix::worktree::IndexPersistedOrInMemory::InMemory(index) => index,
+    };
+    let converted = filter_pipeline
+        .convert_to_git(file, relative_path, index_state)
+        .map_err(gix_error)?;
+    let data = read_stream_to_vec(converted, metadata.len() as usize)
+        .map_err(|error| diff_unavailable(format!("converting {full_path:?}: {error}")))?;
+    let mode = worktree_file_mode(&metadata);
+    Ok(Some((data, mode)))
+}
+
+fn read_stream_to_vec<R: std::io::Read>(
+    mut reader: R,
+    capacity: usize,
+) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(capacity);
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => return Ok(bytes),
+            Ok(read) => bytes.extend_from_slice(&buffer[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn worktree_file_mode(metadata: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    if metadata.permissions().mode() & 0o111 != 0 {
+        0o100755
+    } else {
+        0o100644
+    }
+}
+
+#[cfg(not(unix))]
+fn worktree_file_mode(_metadata: &fs::Metadata) -> u32 {
+    0o100644
+}
+
+fn is_blob_mode(mode: u32) -> bool {
+    matches!(mode & 0o170000, 0o100000 | 0o120000)
+}
+
+fn is_empty_tree(rev: &str) -> bool {
+    rev == "empty-tree" || rev == EMPTY_TREE_SHA
+}
+
+fn gix_error(error: gix::Error) -> AnalysisError {
+    diff_unavailable(error.to_string())
+}
+
+fn diff_unavailable(detail: impl Into<String>) -> AnalysisError {
+    AnalysisError::DiffUnavailable {
+        detail: detail.into(),
     }
 }
 
 /// Extract a deterministic tree-to-tree diff using gix's repository/object APIs.
 pub fn extract_diff(root: &str, base: &str, head: &str) -> Result<Vec<DiffEntry>, AnalysisError> {
-    use gix::bstr::ByteSlice;
-    let repo = gix::open_opts(root, gix::open::Options::isolated())
-        .or_else(|_| gix::discover(root))
-        .map_err(|e| AnalysisError::RepositoryUnavailable {
-            detail: e.to_string(),
-        })?;
+    extract_diff_with_repository(&open_repository(root)?, base, head)
+}
 
-    let is_empty_tree = |rev: &str| rev == "empty-tree" || rev == EMPTY_TREE_SHA;
-
-    let old_tree = if is_empty_tree(base) {
-        repo.empty_tree()
-    } else {
-        let id = repo
-            .rev_parse_single(base)
-            .map_err(|e| AnalysisError::DiffUnavailable {
-                detail: format!("resolving base '{base}': {e}"),
-            })?;
-        repo.find_commit(id)
-            .and_then(|c| c.tree())
-            .map_err(|e| AnalysisError::DiffUnavailable {
-                detail: format!("finding base commit tree '{base}': {e}"),
-            })?
-    };
-
-    let new_tree = if is_empty_tree(head) {
-        repo.empty_tree()
-    } else {
-        let id = repo
-            .rev_parse_single(head)
-            .map_err(|e| AnalysisError::DiffUnavailable {
-                detail: format!("resolving head '{head}': {e}"),
-            })?;
-        repo.find_commit(id)
-            .and_then(|c| c.tree())
-            .map_err(|e| AnalysisError::DiffUnavailable {
-                detail: format!("finding head commit tree '{head}': {e}"),
-            })?
-    };
-
-    let mut platform = old_tree
-        .changes()
-        .map_err(|e| AnalysisError::DiffUnavailable {
-            detail: e.to_string(),
-        })?;
-    platform.options(|o| {
-        o.track_rewrites(None);
+fn extract_diff_with_repository(
+    repo: &gix::Repository,
+    base: &str,
+    head: &str,
+) -> Result<Vec<DiffEntry>, AnalysisError> {
+    let old_tree = tree_at_revision(repo, base)?;
+    let new_tree = tree_at_revision(repo, head)?;
+    let mut platform = old_tree.changes().map_err(gix_error)?;
+    platform.options(|options| {
+        options.track_rewrites(None);
     });
+
     let mut entries = Vec::new();
+    let mut failure = None;
     platform
         .for_each_to_obtain_tree(&new_tree, |change| {
             use gix::object::tree::diff::Change;
@@ -403,7 +480,7 @@ pub fn extract_diff(root: &str, base: &str, head: &str) -> Result<Vec<DiffEntry>
                         return Ok(std::ops::ControlFlow::Continue(()));
                     }
                     (
-                        location.to_str_lossy().into_owned(),
+                        location,
                         DiffStatus::Added,
                         None,
                         Some(entry_mode.value() as u32),
@@ -421,7 +498,7 @@ pub fn extract_diff(root: &str, base: &str, head: &str) -> Result<Vec<DiffEntry>
                         return Ok(std::ops::ControlFlow::Continue(()));
                     }
                     (
-                        location.to_str_lossy().into_owned(),
+                        location,
                         DiffStatus::Deleted,
                         Some(entry_mode.value() as u32),
                         None,
@@ -441,7 +518,7 @@ pub fn extract_diff(root: &str, base: &str, head: &str) -> Result<Vec<DiffEntry>
                         return Ok(std::ops::ControlFlow::Continue(()));
                     }
                     (
-                        location.to_str_lossy().into_owned(),
+                        location,
                         DiffStatus::Modified,
                         Some(previous_entry_mode.value() as u32),
                         Some(entry_mode.value() as u32),
@@ -451,14 +528,30 @@ pub fn extract_diff(root: &str, base: &str, head: &str) -> Result<Vec<DiffEntry>
                 }
                 Change::Rewrite { .. } => return Ok(std::ops::ControlFlow::Continue(())),
             };
-            let old_blob = old_id
-                .and_then(|id| id.object().ok())
-                .map(|o| o.data.clone())
-                .unwrap_or_default();
-            let new_blob = new_id
-                .and_then(|id| id.object().ok())
-                .map(|o| o.data.clone())
-                .unwrap_or_default();
+            let path = match normalize_path(path.to_str_lossy().as_ref()) {
+                Ok(path) => path,
+                Err(error) => {
+                    failure = Some(error);
+                    return Ok(std::ops::ControlFlow::Break(()));
+                }
+            };
+            if is_sker_internal_path(&path) {
+                return Ok(std::ops::ControlFlow::Continue(()));
+            }
+            let old_blob = match read_tree_blob(repo, old_mode, old_id) {
+                Ok(blob) => blob,
+                Err(error) => {
+                    failure = Some(error);
+                    return Ok(std::ops::ControlFlow::Break(()));
+                }
+            };
+            let new_blob = match read_tree_blob(repo, new_mode, new_id) {
+                Ok(blob) => blob,
+                Err(error) => {
+                    failure = Some(error);
+                    return Ok(std::ops::ControlFlow::Break(()));
+                }
+            };
             let (added_lines, modified_lines) = line_changes(&old_blob, &new_blob);
             entries.push(DiffEntry {
                 path,
@@ -472,34 +565,82 @@ pub fn extract_diff(root: &str, base: &str, head: &str) -> Result<Vec<DiffEntry>
             });
             Ok(std::ops::ControlFlow::Continue(()))
         })
-        .map_err(|e| AnalysisError::DiffUnavailable {
-            detail: e.to_string(),
-        })?;
-    entries.sort_by(|a, b| a.path.cmp(&b.path));
+        .map_err(gix_error)?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    entries.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(entries)
 }
 
-fn line_changes(old: &[u8], new: &[u8]) -> (Vec<u32>, Vec<u32>) {
-    let a: Vec<_> = old.split(|b| *b == b'\n').collect();
-    let b: Vec<_> = new.split(|b| *b == b'\n').collect();
-    let prefix = a
-        .iter()
-        .zip(&b)
-        .take_while(|(left, right)| left == right)
-        .count();
-    let mut suffix = 0;
-    while suffix < a.len().saturating_sub(prefix)
-        && suffix < b.len().saturating_sub(prefix)
-        && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
-    {
-        suffix += 1;
+fn tree_at_revision<'repo>(
+    repo: &'repo gix::Repository,
+    rev: &str,
+) -> Result<gix::Tree<'repo>, AnalysisError> {
+    if is_empty_tree(rev) {
+        return Ok(repo.empty_tree());
     }
-    let new_end = b.len().saturating_sub(suffix);
-    let old_middle = a.len().saturating_sub(prefix + suffix);
-    let new_middle = new_end.saturating_sub(prefix);
-    let added: Vec<_> = (prefix..new_end).map(|i| (i + 1) as u32).collect();
-    let modified: Vec<_> = (prefix..prefix + old_middle.min(new_middle))
-        .map(|i| (i + 1) as u32)
-        .collect();
+    let id = repo.rev_parse_single(rev).map_err(gix_error)?;
+    id.object()
+        .and_then(|object| object.peel_to_commit())
+        .map_err(gix_error)?
+        .tree()
+        .map_err(gix_error)
+}
+
+fn read_tree_blob(
+    repo: &gix::Repository,
+    mode: Option<u32>,
+    id: Option<gix::Id<'_>>,
+) -> Result<Vec<u8>, AnalysisError> {
+    let Some(id) = id else {
+        return Ok(Vec::new());
+    };
+    if !mode.is_some_and(is_blob_mode) {
+        return Ok(Vec::new());
+    }
+    Ok(repo.find_blob(id).map_err(gix_error)?.data.clone())
+}
+
+fn line_changes(old: &[u8], new: &[u8]) -> (Vec<u32>, Vec<u32>) {
+    let input = InternedInput::new(old, new);
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_lines(&input);
+
+    let mut added = Vec::new();
+    let mut modified = Vec::new();
+    for hunk in diff.hunks() {
+        let after_start = hunk.after.start + 1;
+        let after_end = hunk.after.end;
+        added.extend(after_start..=after_end);
+        if hunk.before.start != hunk.before.end {
+            let replaced =
+                (hunk.after.end - hunk.after.start).min(hunk.before.end - hunk.before.start);
+            modified.extend(after_start..after_start + replaced);
+        }
+    }
     (added, modified)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_changes_excludes_unchanged_lines_between_edits() {
+        let (added, modified) = line_changes(b"a\nb\nc\nd\ne\n", b"a\nB\nc\nD\ne\n");
+        assert_eq!(added, vec![2, 4]);
+        assert_eq!(modified, vec![2, 4]);
+    }
+
+    #[test]
+    fn line_changes_distinguishes_insertions_and_deletions() {
+        let (added, modified) = line_changes(b"a\nb\nc\n", b"a\nx\nb\nc\n");
+        assert_eq!(added, vec![2]);
+        assert!(modified.is_empty());
+
+        let (added, modified) = line_changes(b"a\nb\nc\n", b"a\nc\n");
+        assert!(added.is_empty());
+        assert!(modified.is_empty());
+    }
 }

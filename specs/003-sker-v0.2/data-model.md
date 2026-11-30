@@ -4,6 +4,13 @@
 
 所有跨 Crate 共享类型 MUST 定义于 `crates/sker-schema` 并从 crate 根重导出（宪法原则 V）。本文只声明实体、字段、关系与状态迁移；序列化细节以 `contracts/` 冻结文件为准。既有 v0.1 类型（`RuleEntry`、`RuleBundle`、`AgentCredential`、`Proposal`、`GovernanceEvent`、`HealthNotice` 等）保持不变，v0.2 仅做向后兼容扩展。
 
+## 实体时间与序列化边界规范
+
+- 领域模型内部禁止使用裸 `String` 表达精确时间点或日历日期；
+- 所有精确时间点统一使用 `Timestamp`（序列化为固定 UTC `Z` 的 RFC 3339 字符串，JsonSchema `format: "date-time"`）；
+- 日历日期（如 `review_by`）统一使用 `CalendarDate`（序列化为 `YYYY-MM-DD`，JsonSchema `format: "date"`）；
+- 字符串格式化与解析只发生在 `serde` / `sqlx` I/O 边界，业务代码只调用 `Timestamp::now()` 与强类型比较。
+
 ## 1. 远端联邦同步（US1）
 
 ### RemotePlaybookRef（扩展既有 `ExtendsConfig::Detailed`）

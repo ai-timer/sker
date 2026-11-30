@@ -1,8 +1,8 @@
-use globset::Glob;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sker_schema::{
-    DegradedReason, MicroCheckRequest, MicroCheckVerdict, MicroChecker, RuleBundle, RuleSeverity,
+    DegradedReason, MicroCheckRequest, MicroCheckVerdict, MicroChecker, RepoPath, RuleBundle,
+    RuleSeverity, repo_pattern_matches,
 };
 use std::path::Path;
 
@@ -91,10 +91,37 @@ pub fn is_readonly_tool(name: &str) -> bool {
         || lower.starts_with("list_")
 }
 
-fn glob_matches(pattern: &str, path: &str) -> bool {
-    Glob::new(pattern)
-        .ok()
-        .is_some_and(|g| g.compile_matcher().is_match(path))
+fn normalize_hook_path(raw: &str, repo: Option<&Path>) -> Result<String, String> {
+    let raw_path = Path::new(raw);
+    let relative: std::path::PathBuf = if raw_path.is_absolute() {
+        let repo =
+            repo.ok_or_else(|| "absolute hook path requires a repository root".to_string())?;
+        let canonical_repo = std::fs::canonicalize(repo)
+            .map_err(|error| format!("canonicalizing repository root: {error}"))?;
+        let mut existing_ancestor = raw_path.to_path_buf();
+        let mut missing_components = Vec::new();
+        while !existing_ancestor.exists() {
+            let name = existing_ancestor.file_name().ok_or_else(|| {
+                "hook path has no existing ancestor inside the repository root".to_string()
+            })?;
+            missing_components.push(name.to_os_string());
+            existing_ancestor.pop();
+        }
+        let mut resolved = std::fs::canonicalize(existing_ancestor)
+            .map_err(|error| format!("canonicalizing hook path ancestor: {error}"))?;
+        for component in missing_components.iter().rev() {
+            resolved.push(component);
+        }
+        resolved
+            .strip_prefix(canonical_repo)
+            .map_err(|_| "hook path is outside the repository root".to_string())?
+            .to_path_buf()
+    } else {
+        raw_path.to_path_buf()
+    };
+    RepoPath::new(relative)
+        .map(|path| path.as_str().to_string())
+        .map_err(|error| error.to_string())
 }
 
 /// Evaluate a host PreToolUse event without network access or model inference.
@@ -120,17 +147,28 @@ pub fn handle_with_repo(input: &PreToolUseInput, repo: Option<&Path>) -> HookOut
         };
     }
 
-    let bundle = repo.and_then(|r| {
-        let bundle_path = r.join(".sker/bundle.rkyv");
-        if bundle_path.exists() {
-            let bytes = std::fs::read(&bundle_path).ok()?;
-            sker_schema::validate_bundle_archive(&bytes).ok()
-        } else {
-            None
-        }
-    });
+    let bundle = match repo {
+        Some(repo) => match sker_schema::load_verified_bundle(repo) {
+            Ok(bundle) => Some(bundle),
+            Err(error) => {
+                return HookOutput {
+                    hook_specific_output: HookSpecificOutput {
+                        hook_event_name: input
+                            .hook_event_name
+                            .clone()
+                            .unwrap_or_else(|| "PreToolUse".into()),
+                        additional_context: format!(
+                            "Sker bundle verification failed; refusing heuristic fallback: {error}"
+                        ),
+                    },
+                    is_blocking_violation: !is_readonly,
+                };
+            }
+        },
+        None => None,
+    };
 
-    let target_path = input
+    let raw_target_path = input
         .tool_input
         .as_ref()
         .and_then(|v| {
@@ -139,11 +177,29 @@ pub fn handle_with_repo(input: &PreToolUseInput, repo: Option<&Path>) -> HookOut
                 .or_else(|| v.get("target_path"))
         })
         .and_then(Value::as_str);
+    let target_path = match raw_target_path {
+        Some(path) => match normalize_hook_path(path, repo) {
+            Ok(path) => Some(path),
+            Err(error) => {
+                return HookOutput {
+                    hook_specific_output: HookSpecificOutput {
+                        hook_event_name: input
+                            .hook_event_name
+                            .clone()
+                            .unwrap_or_else(|| "PreToolUse".into()),
+                        additional_context: format!("Sker rejected the hook target path: {error}"),
+                    },
+                    is_blocking_violation: !is_readonly,
+                };
+            }
+        },
+        None => None,
+    };
 
     let mut context = String::new();
     let mut is_blocking_violation = false;
 
-    if let (Some(bundle), Some(path)) = (&bundle, target_path) {
+    if let (Some(bundle), Some(path)) = (&bundle, target_path.as_ref()) {
         let mut matched_rules = Vec::new();
         let mut has_block = false;
 
@@ -152,16 +208,16 @@ pub fn handle_with_repo(input: &PreToolUseInput, repo: Option<&Path>) -> HookOut
                 .scope
                 .include_paths
                 .iter()
-                .any(|p| glob_matches(p, path));
+                .any(|p| repo_pattern_matches(p, path));
             let matches_exclude = rule
                 .scope
                 .exclude_paths
                 .iter()
-                .any(|p| glob_matches(p, path));
+                .any(|p| repo_pattern_matches(p, path));
             let is_exempt = rule
                 .exemptions
                 .iter()
-                .any(|e| e.paths.iter().any(|p| glob_matches(p, path)));
+                .any(|e| e.paths.iter().any(|p| repo_pattern_matches(p, path)));
 
             if matches_include && !matches_exclude && !is_exempt {
                 matched_rules.push(rule.rule_id.clone());
@@ -273,12 +329,30 @@ pub fn handle_post_tool_use(
             is_blocking_violation: false,
         };
     };
+    let path = match RepoPath::new(path) {
+        Ok(path) => path.as_str().to_string(),
+        Err(error) => {
+            return PostToolUseOutput {
+                hook_specific_output: HookSpecificOutput {
+                    hook_event_name: "PostToolUse".into(),
+                    additional_context: format!("Sker rejected the hook target path: {error}"),
+                },
+                micro_check: MicroCheckSummary {
+                    status: "invalid_path".into(),
+                    rule_ids: vec![],
+                    elapsed_ms: start_instant.elapsed().as_secs_f64() * 1000.0,
+                },
+                is_blocking_violation: true,
+            };
+        }
+    };
 
     if let (Some(checker), Some(bundle)) = (checker, bundle) {
         let req = MicroCheckRequest {
             tool_name: name.to_string(),
             file_path: path.to_string(),
             content: None,
+            repo_root: None,
         };
         let res = checker.check_file(bundle, &req);
         let elapsed_ms = res
@@ -337,16 +411,16 @@ pub fn handle_post_tool_use(
                 .scope
                 .include_paths
                 .iter()
-                .any(|p| glob_matches(p, path));
+                .any(|p| repo_pattern_matches(p, &path));
             let matches_exclude = rule
                 .scope
                 .exclude_paths
                 .iter()
-                .any(|p| glob_matches(p, path));
+                .any(|p| repo_pattern_matches(p, &path));
             let is_exempt = rule
                 .exemptions
                 .iter()
-                .any(|e| e.paths.iter().any(|p| glob_matches(p, path)));
+                .any(|e| e.paths.iter().any(|p| repo_pattern_matches(p, &path)));
 
             if matches_include && !matches_exclude && !is_exempt {
                 matched_rules.push(rule.rule_id.clone());
@@ -457,10 +531,87 @@ mod tests {
             sources: vec![lock],
             rules: vec![rule],
             metadata: BundleMetadata {
-                created_at: "2026-11-25T00:00:00Z".into(),
+                created_at: "2026-11-25T00:00:00Z".parse().unwrap(),
                 compiler_version: "test".into(),
             },
         }
+    }
+
+    fn write_verified_bundle(root: &Path, bundle: &RuleBundle) {
+        let directory = root.join(".sker");
+        std::fs::create_dir_all(&directory).unwrap();
+        let archive = sker_schema::archive_bundle(bundle).unwrap();
+        std::fs::write(directory.join("bundle.rkyv"), archive.as_ref()).unwrap();
+        std::fs::write(
+            directory.join("bundle.sha256"),
+            format!("{}\n", bundle.bundle_sha256),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_pre_tool_use_normalizes_paths_and_fails_closed_without_verified_bundle() {
+        let unique_id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let repo = std::env::temp_dir().join(format!("sker-hook-paths-{unique_id}"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let bundle = sample_bundle();
+        write_verified_bundle(&repo, &bundle);
+
+        for path in [
+            "./services//api/main.go".to_string(),
+            repo.join("./services/api/main.go").display().to_string(),
+        ] {
+            let input = PreToolUseInput {
+                hook_event_name: Some("PreToolUse".into()),
+                tool_name: Some("write_file".into()),
+                tool_input: Some(json!({"file_path": path})),
+            };
+            let output = handle_with_repo(&input, Some(&repo));
+            assert!(output.is_blocking_violation);
+            let context = output.hook_specific_output.additional_context;
+            assert!(context.contains("go.no-fmt-printf"), "{context}");
+        }
+
+        let outside = repo.parent().unwrap().join("outside.go");
+        let input = PreToolUseInput {
+            hook_event_name: Some("PreToolUse".into()),
+            tool_name: Some("write_file".into()),
+            tool_input: Some(json!({"file_path": outside.display().to_string()})),
+        };
+        assert!(handle_with_repo(&input, Some(&repo)).is_blocking_violation);
+
+        let empty_repo = repo.join("empty");
+        std::fs::create_dir_all(&empty_repo).unwrap();
+        let sensitive = PreToolUseInput {
+            hook_event_name: Some("PreToolUse".into()),
+            tool_name: Some("write_file".into()),
+            tool_input: Some(json!({"file_path": "auth/login.rs"})),
+        };
+        let output = handle_with_repo(&sensitive, Some(&empty_repo));
+        assert!(output.is_blocking_violation);
+        assert!(
+            output
+                .hook_specific_output
+                .additional_context
+                .contains("verification failed")
+        );
+        let _ = std::fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn test_post_tool_use_rejects_non_repository_relative_paths() {
+        let input = PostToolUseInput {
+            hook_event_name: Some("PostToolUse".into()),
+            tool_name: Some("write_file".into()),
+            tool_input: Some(json!({"file_path": "/tmp/outside.rs"})),
+            tool_response: None,
+        };
+        let output = handle_post_tool_use(&input, None, None);
+        assert_eq!(output.micro_check.status, "invalid_path");
+        assert!(output.is_blocking_violation);
     }
 
     #[test]

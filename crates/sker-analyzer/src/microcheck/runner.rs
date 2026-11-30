@@ -1,10 +1,15 @@
 use sker_schema::{
     DegradedReason, MicroCheckRequest, MicroCheckResult, MicroCheckVerdict, RuleBundle,
 };
-use std::time::Instant;
+use std::{
+    fs::File,
+    io::Read,
+    time::{Duration, Instant},
+};
 
 pub const BUDGET_MS: u64 = 30;
 pub const MAX_FILE_SIZE_BYTES: usize = 512 * 1024;
+const READ_BUFFER_BYTES: usize = 64 * 1024;
 
 /// Returns true if tool is read-only or a sker-internal tool.
 pub fn is_exempt_tool(tool_name: &str) -> bool {
@@ -31,13 +36,121 @@ pub fn is_exempt_tool(tool_name: &str) -> bool {
     )
 }
 
+#[derive(Debug)]
+enum InputReadFailure {
+    Timeout,
+    UnsupportedPath(String),
+    Oversize(usize),
+}
+
+fn timeout_result(budget: Duration, elapsed: Duration) -> MicroCheckResult {
+    MicroCheckResult {
+        hook_event_name: "PostToolUse".into(),
+        verdict: MicroCheckVerdict::Degraded,
+        rule_ids: vec![],
+        alternatives: vec![],
+        degraded_reason: Some(DegradedReason::Timeout),
+        p95_latency_ms: Some(elapsed.as_millis() as u64),
+        additional_context: Some(format!(
+            "Watchdog timeout exceeded {}ms budget",
+            budget.as_millis()
+        )),
+    }
+}
+
+fn input_failure_result(failure: InputReadFailure, elapsed: Duration) -> MicroCheckResult {
+    let (reason, context) = match failure {
+        InputReadFailure::Timeout => (
+            DegradedReason::Timeout,
+            "Watchdog timeout exceeded while reading input".to_string(),
+        ),
+        InputReadFailure::UnsupportedPath(error) => (
+            DegradedReason::UnsupportedPath,
+            format!("Failed to read file: {error}"),
+        ),
+        InputReadFailure::Oversize(size) => (
+            DegradedReason::Oversize,
+            format!("File size {size} bytes exceeds maximum {MAX_FILE_SIZE_BYTES} bytes"),
+        ),
+    };
+    MicroCheckResult {
+        hook_event_name: "PostToolUse".into(),
+        verdict: MicroCheckVerdict::Degraded,
+        rule_ids: vec![],
+        alternatives: vec![],
+        degraded_reason: Some(reason),
+        p95_latency_ms: Some(elapsed.as_millis() as u64),
+        additional_context: Some(context),
+    }
+}
+
+fn read_input_bytes(
+    request: &MicroCheckRequest,
+    deadline: Instant,
+) -> Result<Vec<u8>, InputReadFailure> {
+    if let Some(text) = &request.content {
+        if text.len() > MAX_FILE_SIZE_BYTES {
+            return Err(InputReadFailure::Oversize(text.len()));
+        }
+        if Instant::now() >= deadline {
+            return Err(InputReadFailure::Timeout);
+        }
+        let bytes = text.as_bytes().to_vec();
+        if Instant::now() >= deadline {
+            return Err(InputReadFailure::Timeout);
+        }
+        return Ok(bytes);
+    }
+
+    let mut file = File::open(&request.file_path).map_err(|error| {
+        InputReadFailure::UnsupportedPath(format!("{}: {error}", request.file_path))
+    })?;
+    let size = file
+        .metadata()
+        .map_err(|error| InputReadFailure::UnsupportedPath(error.to_string()))?
+        .len();
+    if size > MAX_FILE_SIZE_BYTES as u64 {
+        return Err(InputReadFailure::Oversize(size as usize));
+    }
+    if Instant::now() >= deadline {
+        return Err(InputReadFailure::Timeout);
+    }
+
+    let mut bytes = Vec::with_capacity(size as usize);
+    let mut buffer = [0u8; READ_BUFFER_BYTES];
+    loop {
+        if Instant::now() >= deadline {
+            return Err(InputReadFailure::Timeout);
+        }
+        let read = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(InputReadFailure::UnsupportedPath(error.to_string())),
+        };
+        if bytes.len() + read > MAX_FILE_SIZE_BYTES {
+            return Err(InputReadFailure::Oversize(bytes.len() + read));
+        }
+        bytes.extend_from_slice(&buffer[..read]);
+    }
+    if Instant::now() >= deadline {
+        return Err(InputReadFailure::Timeout);
+    }
+    Ok(bytes)
+}
+
 /// Executes single-file microcheck with a 30ms watchdog timer and integrity guards.
-pub fn run_microcheck(
+pub fn run_microcheck(bundle: &RuleBundle, request: &MicroCheckRequest) -> MicroCheckResult {
+    run_microcheck_with_budget(bundle, request, Duration::from_millis(BUDGET_MS))
+}
+
+pub(crate) fn run_microcheck_with_budget(
     bundle: &RuleBundle,
     request: &MicroCheckRequest,
-    forced_timeout: bool,
+    budget: Duration,
 ) -> MicroCheckResult {
     let start = Instant::now();
+    let deadline = start + budget;
 
     // 1. Tool exemption
     if is_exempt_tool(&request.tool_name) {
@@ -52,38 +165,30 @@ pub fn run_microcheck(
         };
     }
 
-    // 2. Forced timeout or watch dog trigger test
-    if forced_timeout {
+    // 2. Time budget check before I/O and parsing
+    if start.elapsed() >= budget {
         return MicroCheckResult {
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Degraded,
             rule_ids: vec![],
             alternatives: vec![],
             degraded_reason: Some(DegradedReason::Timeout),
-            p95_latency_ms: Some(BUDGET_MS + 5),
-            additional_context: Some("Watchdog timeout exceeded 30ms budget".into()),
+            p95_latency_ms: Some(start.elapsed().as_millis() as u64),
+            additional_context: Some(format!(
+                "Watchdog timeout exceeded {}ms budget",
+                budget.as_millis()
+            )),
         };
     }
 
     // 3. Resolve file bytes
-    let raw_bytes = if let Some(ref text) = request.content {
-        text.as_bytes().to_vec()
-    } else {
-        match std::fs::read(&request.file_path) {
-            Ok(b) => b,
-            Err(e) => {
-                return MicroCheckResult {
-                    hook_event_name: "PostToolUse".into(),
-                    verdict: MicroCheckVerdict::Degraded,
-                    rule_ids: vec![],
-                    alternatives: vec![],
-                    degraded_reason: Some(DegradedReason::UnsupportedPath),
-                    p95_latency_ms: Some(start.elapsed().as_millis() as u64),
-                    additional_context: Some(format!("Failed to read file: {e}")),
-                };
-            }
-        }
+    let raw_bytes = match read_input_bytes(request, deadline) {
+        Ok(bytes) => bytes,
+        Err(failure) => return input_failure_result(failure, start.elapsed()),
     };
+    if Instant::now() >= deadline {
+        return timeout_result(budget, start.elapsed());
+    }
 
     // 4. Oversize guard
     if raw_bytes.len() > MAX_FILE_SIZE_BYTES {
@@ -117,18 +222,28 @@ pub fn run_microcheck(
     }
 
     // 6. Fast globset pruning: check if any active rules scope this file
-    let has_scoped_rule = bundle.rules.iter().any(|r| {
-        crate::rules::path_matches(
-            &r.scope.include_paths,
-            &r.scope.exclude_paths,
+    let mut has_scoped_rule = false;
+    for rule in &bundle.rules {
+        if Instant::now() >= deadline {
+            return timeout_result(budget, start.elapsed());
+        }
+        if crate::rules::path_matches(
+            &rule.scope.include_paths,
+            &rule.scope.exclude_paths,
             &request.file_path,
-        ) && !r.exemptions.iter().any(|e| {
+        ) && !rule.exemptions.iter().any(|e| {
             e.paths
                 .iter()
                 .any(|p| crate::rules::glob(p, &request.file_path))
-        })
-    });
+        }) {
+            has_scoped_rule = true;
+            break;
+        }
+    }
 
+    if Instant::now() >= deadline {
+        return timeout_result(budget, start.elapsed());
+    }
     if !has_scoped_rule {
         return MicroCheckResult {
             hook_event_name: "PostToolUse".into(),
@@ -145,6 +260,9 @@ pub fn run_microcheck(
     let text = String::from_utf8_lossy(&raw_bytes).to_string();
     let line_count = text.matches('\n').count() as u32 + 1;
     let added_lines: Vec<u32> = (1..=line_count).collect();
+    if Instant::now() >= deadline {
+        return timeout_result(budget, start.elapsed());
+    }
 
     let diff = sker_schema::DiffEntry {
         path: request.file_path.clone(),
@@ -157,32 +275,44 @@ pub fn run_microcheck(
         modified_lines: vec![],
     };
 
+    let repo_root = request.repo_root.clone().unwrap_or_else(|| {
+        std::env::current_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "/".into())
+    });
+
     let req = sker_schema::AnalysisRequest {
-        repository_root: ".".into(),
+        repository_root: repo_root,
         base_revision: "base".into(),
         head_revision: "head".into(),
         diff: vec![diff],
         baseline: vec![],
-        now: "2026-11-24T20:00:00Z".into(),
+        now: sker_schema::Timestamp::now(),
     };
 
-    let report = match crate::rules::analyze(bundle, &req) {
+    if start.elapsed() >= budget {
+        return MicroCheckResult {
+            hook_event_name: "PostToolUse".into(),
+            verdict: MicroCheckVerdict::Degraded,
+            rule_ids: vec![],
+            alternatives: vec![],
+            degraded_reason: Some(DegradedReason::Timeout),
+            p95_latency_ms: Some(start.elapsed().as_millis() as u64),
+            additional_context: Some(format!(
+                "Microcheck exceeded {}ms budget before analysis",
+                budget.as_millis()
+            )),
+        };
+    }
+
+    let report = match crate::rules::analyze_with_deadline(bundle, &req, Some(deadline)) {
         Ok(r) => r,
-        Err(e) => {
-            return MicroCheckResult {
-                hook_event_name: "PostToolUse".into(),
-                verdict: MicroCheckVerdict::Degraded,
-                rule_ids: vec![],
-                alternatives: vec![],
-                degraded_reason: Some(DegradedReason::EngineError),
-                p95_latency_ms: Some(start.elapsed().as_millis() as u64),
-                additional_context: Some(format!("Analysis engine failure: {e}")),
-            };
-        }
+        Err(e) => return analysis_failure_result(&e, budget, start.elapsed()),
     };
 
-    let elapsed = start.elapsed().as_millis() as u64;
-    if elapsed > BUDGET_MS {
+    let elapsed_duration = start.elapsed();
+    let elapsed = elapsed_duration.as_millis() as u64;
+    if elapsed_duration >= budget {
         return MicroCheckResult {
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Degraded,
@@ -192,7 +322,8 @@ pub fn run_microcheck(
             p95_latency_ms: Some(elapsed),
             additional_context: Some(format!(
                 "Microcheck exceeded {}ms budget (took {}ms)",
-                BUDGET_MS, elapsed
+                budget.as_millis(),
+                elapsed
             )),
         };
     }
@@ -251,9 +382,38 @@ pub fn run_microcheck(
     }
 }
 
+fn analysis_failure_result(
+    error: &sker_schema::AnalysisError,
+    budget: Duration,
+    elapsed: Duration,
+) -> MicroCheckResult {
+    let timed_out = crate::rules::is_deadline_exceeded(error);
+    MicroCheckResult {
+        hook_event_name: "PostToolUse".into(),
+        verdict: MicroCheckVerdict::Degraded,
+        rule_ids: vec![],
+        alternatives: vec![],
+        degraded_reason: Some(if timed_out {
+            DegradedReason::Timeout
+        } else {
+            DegradedReason::EngineError
+        }),
+        p95_latency_ms: Some(elapsed.as_millis() as u64),
+        additional_context: Some(if timed_out {
+            format!(
+                "Microcheck exceeded {}ms budget during analysis",
+                budget.as_millis()
+            )
+        } else {
+            format!("Analysis engine failure: {error}")
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sker_schema::AnalysisError;
 
     fn test_bundle() -> RuleBundle {
         RuleBundle {
@@ -263,7 +423,7 @@ mod tests {
             sources: vec![],
             rules: vec![],
             metadata: sker_schema::BundleMetadata {
-                created_at: "2026-11-24T20:00:00Z".into(),
+                created_at: "2026-11-24T20:00:00Z".parse().unwrap(),
                 compiler_version: "0.2.0".into(),
             },
         }
@@ -286,10 +446,44 @@ mod tests {
             tool_name: "write_file".into(),
             file_path: "src/main.rs".into(),
             content: Some("fn main() {}".into()),
+            repo_root: None,
         };
-        let result = run_microcheck(&bundle, &req, true);
+        let result = run_microcheck_with_budget(&bundle, &req, Duration::ZERO);
         assert_eq!(result.verdict, MicroCheckVerdict::Degraded);
         assert_eq!(result.degraded_reason, Some(DegradedReason::Timeout));
+    }
+
+    #[test]
+    fn test_analysis_deadline_error_degrades_as_timeout() {
+        let timeout = AnalysisError::RuleEvaluation {
+            rule_id: "test.rule".into(),
+            detail: crate::rules::DEADLINE_EXCEEDED_DETAIL.into(),
+        };
+        let result = analysis_failure_result(
+            &timeout,
+            Duration::from_millis(BUDGET_MS),
+            Duration::from_millis(BUDGET_MS + 1),
+        );
+
+        assert_eq!(result.verdict, MicroCheckVerdict::Degraded);
+        assert_eq!(result.degraded_reason, Some(DegradedReason::Timeout));
+        assert!(
+            result
+                .additional_context
+                .as_deref()
+                .is_some_and(|context| context.contains("during analysis"))
+        );
+
+        let engine_error = AnalysisError::RuleEvaluation {
+            rule_id: "test.rule".into(),
+            detail: "matcher compilation failed".into(),
+        };
+        let result = analysis_failure_result(
+            &engine_error,
+            Duration::from_millis(BUDGET_MS),
+            Duration::from_millis(1),
+        );
+        assert_eq!(result.degraded_reason, Some(DegradedReason::EngineError));
     }
 
     #[test]
@@ -299,10 +493,56 @@ mod tests {
             tool_name: "write_file".into(),
             file_path: "test.bin".into(),
             content: Some("hello\0world".into()),
+            repo_root: None,
         };
-        let result = run_microcheck(&bundle, &req, false);
+        let result = run_microcheck(&bundle, &req);
         assert_eq!(result.verdict, MicroCheckVerdict::Degraded);
         assert_eq!(result.degraded_reason, Some(DegradedReason::Binary));
+    }
+
+    #[test]
+    fn test_file_input_is_bounded_before_allocation_and_read_honors_deadline() {
+        let root = std::env::temp_dir().join(format!(
+            "sker-microcheck-bounds-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("input.bin");
+        let file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.set_len((MAX_FILE_SIZE_BYTES + 1) as u64).unwrap();
+        drop(file);
+
+        let request = MicroCheckRequest {
+            tool_name: "write_file".into(),
+            file_path: path.display().to_string(),
+            content: None,
+            repo_root: None,
+        };
+        let result = run_microcheck(&test_bundle(), &request);
+        assert_eq!(result.verdict, MicroCheckVerdict::Degraded);
+        assert_eq!(result.degraded_reason, Some(DegradedReason::Oversize));
+
+        std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap()
+            .set_len(MAX_FILE_SIZE_BYTES as u64)
+            .unwrap();
+        let timeout = read_input_bytes(&request, Instant::now()).unwrap_err();
+        assert!(matches!(timeout, InputReadFailure::Timeout));
+
+        let bytes = read_input_bytes(&request, Instant::now() + Duration::from_secs(5)).unwrap();
+        assert_eq!(bytes.len(), MAX_FILE_SIZE_BYTES);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -313,8 +553,9 @@ mod tests {
             tool_name: "write_file".into(),
             file_path: "large.txt".into(),
             content: Some(big_content),
+            repo_root: None,
         };
-        let result = run_microcheck(&bundle, &req, false);
+        let result = run_microcheck(&bundle, &req);
         assert_eq!(result.verdict, MicroCheckVerdict::Degraded);
         assert_eq!(result.degraded_reason, Some(DegradedReason::Oversize));
     }

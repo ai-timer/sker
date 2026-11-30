@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Language, ProposalState, RuleEntry};
+use crate::{Language, ProposalState, RuleEntry, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -38,6 +38,7 @@ pub struct FixtureResult {
 pub enum CaptureStatus {
     Accepted,
     PendingCreated,
+    PreviewOnly,
     NotDeterministic,
     RegressionFailed,
     UnsupportedLanguage,
@@ -58,5 +59,5 @@ pub struct CaptureProposal {
     pub proposal_id: String,
     pub state: ProposalState,
     pub entry: RuleEntry,
-    pub created_at: String,
+    pub created_at: Timestamp,
 }
