@@ -1,24 +1,63 @@
 mod agent;
 mod baseline;
+mod capture;
 mod check;
 mod compile;
 mod doctor;
+mod governance;
+mod hook;
 mod init;
 mod interaction;
+mod mcp;
+mod model;
+mod preset;
 mod support;
+mod sync;
 pub mod telemetry;
+mod verify_credential;
 
 use crate::Command;
 use anyhow::Result;
 
 pub async fn run(command: Command) -> Result<()> {
     match command {
+        Command::Sync { repo } => sync::sync(&repo),
+        Command::Cache { operation, repo } => match operation {
+            crate::CacheCommand::Prune => sync::prune_cache(&repo),
+        },
         Command::Compile {
             repo,
             playbook,
             out,
             update_lock,
         } => compile::run(&repo, playbook.as_deref(), out.as_deref(), update_lock),
+        Command::Capture {
+            repo,
+            source,
+            before,
+            after,
+            intent,
+            language,
+            expected,
+            domain,
+            title,
+            synonyms,
+            dry_run,
+        } => capture::run(
+            &repo,
+            capture::CaptureOptions {
+                source: source.as_deref(),
+                before: before.as_deref(),
+                after: after.as_deref(),
+                intent: intent.as_deref(),
+                language: language.as_deref(),
+                expected: &expected,
+                domain: domain.as_deref(),
+                title: title.as_deref(),
+                synonyms: &synonyms,
+                dry_run,
+            },
+        ),
         Command::Check {
             bundle,
             repo,
@@ -66,15 +105,31 @@ pub async fn run(command: Command) -> Result<()> {
             semantic,
             output,
         } => interaction::attest(&repo, &semantic, output.as_deref()),
-        Command::VerifyCredential { credential, report } => {
-            interaction::verify_credential(&credential, &report)
-        }
+        Command::VerifyCredential {
+            credential,
+            report,
+            adjudications,
+            pr_context,
+        } => verify_credential::run(
+            &credential,
+            &report,
+            adjudications.as_deref(),
+            pr_context.as_deref(),
+        ),
         Command::Propose {
             entry,
             rationale,
             repo,
         } => interaction::propose(&repo, &entry, &rationale),
         Command::Replay { from, to, repo } => interaction::replay(&repo, &from, &to),
+        Command::Rule { operation, repo } => match operation {
+            crate::RuleCommand::Template { operation } => run_template(&repo, operation),
+        },
+        Command::Preset { operation, repo } => run_template(&repo, operation),
+        Command::Model { operation } => match operation {
+            crate::ModelCommand::Download { model, url } => model::download(&model, url.as_deref()),
+            crate::ModelCommand::Status => model::status(),
+        },
         Command::Init {
             repo,
             agents,
@@ -101,10 +156,47 @@ pub async fn run(command: Command) -> Result<()> {
             }
         },
         Command::Doctor { repo } => doctor::run(&repo),
+        Command::Governance { operation } => match operation {
+            crate::GovernanceCommand::Sync {
+                repo,
+                ledger_url,
+                playbook_repo,
+                dry_run,
+            } => {
+                let report = governance::sync(
+                    &repo,
+                    ledger_url.as_deref(),
+                    playbook_repo.as_deref(),
+                    dry_run,
+                )?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if !report.ledger_reachable {
+                    anyhow::bail!("Ledger health endpoint is unreachable");
+                }
+                Ok(())
+            }
+        },
         Command::Baseline { operation, repo } => baseline::run(&repo, operation),
-        Command::Mcp { repo } => interaction::mcp(&repo).await,
-        Command::Hook { repo, hard_block } => interaction::hook(&repo, hard_block),
+        Command::Mcp {
+            repo,
+            http,
+            token,
+            allowed_hosts,
+        } => mcp::run(&repo, http.as_deref(), token.as_deref(), &allowed_hosts).await,
+        Command::Hook {
+            repo,
+            event,
+            pos_event,
+            hard_block,
+        } => hook::run(&repo, event.as_deref(), pos_event.as_deref(), hard_block),
     }
 }
 
-pub use support::{atomic_json, bundle, find_repo, load_baseline, now};
+pub use support::{atomic_json, bundle, find_repo, load_baseline};
+
+fn run_template(repo: &std::path::Path, operation: crate::TemplateCommand) -> Result<()> {
+    match operation {
+        crate::TemplateCommand::List => preset::list(),
+        crate::TemplateCommand::Import { pack, conflict } => preset::import(repo, &pack, &conflict),
+    }
+}

@@ -4035,8 +4035,10 @@ name = "sker"
 version = "0.1.1-preview"
 dependencies = [
  "anyhow",
+ "axum",
  "blake3",
  "clap",
+ "rmcp",
  "serde",
  "serde_json",
  "serde_yaml_ng",

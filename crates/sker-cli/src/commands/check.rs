@@ -1,6 +1,8 @@
-use super::{find_repo, load_baseline, now};
+use super::{find_repo, load_baseline};
 use anyhow::{Context, Result, bail};
-use sker_schema::{AnalysisRequest, CheckStatus, DiffAnalyzer, FindingDisposition};
+use sker_schema::{
+    AnalysisRequest, CheckStatus, DiffAnalyzer, FindingDisposition, SkerConfig, Timestamp,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -16,8 +18,8 @@ pub fn run(
     credential: Option<&Path>,
 ) -> Result<()> {
     let repo = find_repo(path)?;
-    if repo.join(".sker.yaml").exists() {
-        let _ = sker_compiler::load_federated_sources(&repo, false)
+    if SkerConfig::discover_and_load(&repo)?.is_some() {
+        sker_compiler::load_federated_sources(&repo, false)
             .map_err(|e| anyhow::anyhow!("Federated rules lock verification failed: {e}"))?;
     }
     let b = super::support::bundle_with_override(&repo, bundle_override)?;
@@ -36,7 +38,7 @@ pub fn run(
         head_revision: diff_result.head_revision,
         diff: diff_result.entries,
         baseline: load_baseline(&repo)?,
-        now: now(),
+        now: Timestamp::now(),
     };
     let report = sker_analyzer::Analyzer.analyze(&b, &request)?;
     let agent_evidence = credential.is_some() || std::env::var_os("SKER_AGENT_RUN").is_some();

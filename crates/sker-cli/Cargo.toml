@@ -28,4 +28,6 @@ serde_json.workspace = true
 serde_yaml_ng.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
+axum.workspace = true
+rmcp.workspace = true
 ureq = { version = "3.5.2", features = ["json"] }

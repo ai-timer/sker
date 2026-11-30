@@ -28,14 +28,44 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Verify zero C-linked OpenSSL
+      - name: Verify zero forbidden C dependencies
         run: |
-          if cargo tree -i openssl-sys >/dev/null 2>&1; then
-            echo "Error: openssl-sys found in dependency tree! Sker requires pure-Rust dependencies."
-            cargo tree -i openssl-sys
+          for dependency in openssl-sys git2 onig_sys zstd-sys; do
+            set +e
+            output="$(cargo tree -i "$dependency" 2>&1)"
+            status=$?
+            set -e
+            if [[ $status -eq 0 ]]; then
+              echo "Error: $dependency found in dependency tree! Sker requires pure-Rust dependencies."
+              printf '%s\n' "$output"
+              exit 1
+            fi
+            if [[ "$output" != *"did not match"* ]]; then
+              echo "Error: unable to audit $dependency."
+              printf '%s\n' "$output"
+              exit 1
+            fi
+            echo "Confirmed: zero $dependency in workspace."
+          done
+
+          set +e
+          esaxx_output="$(cargo tree -i esaxx-rs -f '{p} [{f}]' 2>&1)"
+          esaxx_status=$?
+          set -e
+          if [[ $esaxx_status -eq 0 ]]; then
+            if [[ "$esaxx_output" == *cpp* ]]; then
+              echo "Error: esaxx-rs cpp feature found in dependency tree!"
+              printf '%s\n' "$esaxx_output"
+              exit 1
+            fi
+            echo "Confirmed: esaxx-rs has no cpp feature."
+          elif [[ "$esaxx_output" == *"did not match"* ]]; then
+            echo "Confirmed: esaxx-rs is absent from workspace."
+          else
+            echo "Error: unable to audit esaxx-rs features."
+            printf '%s\n' "$esaxx_output"
             exit 1
           fi
-          echo "Confirmed: zero C-linked openssl-sys in workspace."
 
       - name: Run Cargo Fmt Check
         run: cargo fmt --all -- --check
@@ -45,6 +75,9 @@ jobs:
 
       - name: Run Cargo Tests
         run: cargo test --workspace
+
+      - name: Compile Cargo Benchmarks
+        run: cargo bench --workspace --no-run
 
       - name: Run Action Tests
         run: bash action/scripts/test-action.sh
