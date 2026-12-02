@@ -1,8 +1,7 @@
 use serde_json::Value;
 use sker_schema::{RuleEntry, RuleSeverity, RuleTrack};
 
-const ENTRY_SCHEMA: &str =
-    include_str!("../../../specs/002-sker-release-preview/contracts/entry-schema.json");
+const ENTRY_SCHEMA: &str = include_str!("../contracts/entry-schema.json");
 
 #[test]
 fn entry_schema_contract_declares_all_required_fields_and_closed_objects() {
@@ -84,10 +83,8 @@ fn unsupported_enum_values_are_rejected() {
 
 #[test]
 fn ledger_types_encode_the_openapi_metric_and_counter_values() {
-    let openapi: Value = serde_yaml_ng::from_str(include_str!(
-        "../../../specs/002-sker-release-preview/contracts/ledger-openapi.yaml"
-    ))
-    .unwrap();
+    let openapi: Value =
+        serde_yaml_ng::from_str(include_str!("../contracts/ledger-openapi.yaml")).unwrap();
     let metric_keys = openapi["components"]["schemas"]["MetricValue"]["properties"]["key"]["enum"]
         .as_array()
         .unwrap();
@@ -114,10 +111,7 @@ fn ledger_types_encode_the_openapi_metric_and_counter_values() {
 
 #[test]
 fn cli_ci_contract_matches_root_check_report_encoding_and_exit_codes() {
-    let contract: Value = serde_json::from_str(include_str!(
-        "../../../specs/002-sker-release-preview/contracts/cli-ci.json"
-    ))
-    .unwrap();
+    let contract: Value = serde_json::from_str(include_str!("../contracts/cli-ci.json")).unwrap();
     assert_eq!(
         contract["command"]["argv"],
         serde_json::json!([

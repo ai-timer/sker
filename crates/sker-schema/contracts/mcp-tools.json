@@ -1,0 +1,365 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sker.dev/contracts/mcp-tools/v1.1.json",
+  "title": "Sker MCP tools, rmcp 3.10.0 contract (v0.2)",
+  "description": "Tool definitions for the local stdio MCP server and the shared stateless Streamable HTTP server. Backward-compatible extension of mcp-tools/v1: adds sker_capture (local only) and sker_capture_preview (stdio + HTTP), optional retrieval-mode fields on consult/search outputs, per-tool transport availability, the PostToolUse hook event, and HTTP shared-mode configuration. Each inputSchema/outputSchema is an object schema suitable for rmcp 3.10.0 with server/macros/transport-io/schemars (+ transport-streamable-http-server for HTTP). Outputs use object-shaped structuredContent. HTTP mode is strictly read-only: only tools marked transports:http are registered; write-capable tools are not exposed.",
+  "http_mode": {
+    "invocation": "sker mcp --http <addr>",
+    "transport": "rmcp StreamableHttpService mounted on axum 0.8; stateless: NeverSessionManager + legacy_session_mode=false + json_response=true; allowed_hosts MUST be explicitly configured for shared deployment (rmcp default is loopback-only)",
+    "tools": ["sker_consult", "sker_search", "sker_capture_preview"],
+    "auth": "Optional Bearer token via SKER_MCP_HTTP_TOKEN env; may be configured mandatory. No session state; restart loses nothing.",
+    "readonly_rule": "sker_attest, sker_propose, sker_capture and any disk-writing capability MUST NOT be registered on the HTTP router; attempts return tool-not-found or an explicit rejection."
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "blake3": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {"code": {"type": "string"}, "message": {"type": "string"}}
+    },
+    "recallTrack": {"enum": ["lexical", "semantic", "both"]},
+    "retrievalMode": {"enum": ["lexical", "hybrid"]},
+    "ruleMatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule_id", "title", "domain", "severity", "track", "paths", "summary", "score"],
+      "properties": {
+        "rule_id": {"type": "string"},
+        "title": {"type": "string"},
+        "domain": {"type": "string"},
+        "severity": {"enum": ["BLOCK", "WARN", "INFO"]},
+        "track": {"enum": ["deterministic", "semantic"]},
+        "paths": {"type": "array", "items": {"type": "string"}},
+        "summary": {"type": "string"},
+        "score": {"type": "number", "minimum": 0, "maximum": 1},
+        "recall_track": {"$ref": "#/$defs/recallTrack"}
+      }
+    },
+    "consultTraceEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["consult_id", "occurred_at", "query_digest", "paths", "matched_rule_ids", "result_status"],
+      "properties": {
+        "consult_id": {"type": "string", "minLength": 1},
+        "occurred_at": {"type": "string", "format": "date-time"},
+        "query_digest": {"$ref": "#/$defs/blake3"},
+        "paths": {"type": "array", "items": {"type": "string"}},
+        "matched_rule_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+        "result_status": {"enum": ["matched", "no_match", "error"]}
+      }
+    },
+    "semanticVerdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule_id", "state", "declaration"],
+      "properties": {
+        "rule_id": {"type": "string", "minLength": 1},
+        "state": {"enum": ["comply", "not_triggered_in_logic", "exempt", "escalate"]},
+        "declaration": {"type": "string", "minLength": 1, "maxLength": 4000},
+        "rationale_digest": {"$ref": "#/$defs/blake3"}
+      }
+    },
+    "credential": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "bundle_sha256", "diff_tree_hash", "consult_trace", "semantic_verdicts", "issuer", "created_at", "credential_blake3"],
+      "properties": {
+        "schema_version": {"const": "sker.agent-credential/v1"},
+        "bundle_sha256": {"$ref": "#/$defs/sha256"},
+        "diff_tree_hash": {"$ref": "#/$defs/blake3"},
+        "consult_trace": {"type": "array", "items": {"$ref": "#/$defs/consultTraceEntry"}},
+        "semantic_verdicts": {"type": "array", "items": {"$ref": "#/$defs/semanticVerdict"}},
+        "issuer": {"enum": ["local_agent", "local_cli", "mcp", "hook", "sker_attest"]},
+        "created_at": {"type": "string", "format": "date-time"},
+        "credential_blake3": {"$ref": "#/$defs/blake3", "description": "BLAKE3 over RFC 8785 canonical JSON UTF-8 bytes of this credential with this field omitted."}
+      }
+    },
+    "captureInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["language", "intent", "snippet", "expected"],
+      "properties": {
+        "language": {"enum": ["go", "python", "typescript", "yaml", "infra", "rust", "sql", "dockerfile", "hcl", "java"]},
+        "intent": {"type": "string", "minLength": 1, "maxLength": 4000},
+        "snippet": {"type": "string", "minLength": 1, "maxLength": 65536},
+        "expected": {"enum": ["forbid", "require"]},
+        "domain": {"type": "string", "minLength": 1, "maxLength": 128},
+        "title": {"type": "string", "minLength": 3, "maxLength": 200},
+        "synonyms": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
+        "bundle_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "fixtureResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fixture_id", "polarity", "expected", "observed", "passed"],
+      "properties": {
+        "fixture_id": {"type": "string"},
+        "polarity": {"enum": ["positive", "negative"]},
+        "expected": {"enum": ["trigger", "no_trigger"]},
+        "observed": {"enum": ["trigger", "no_trigger"]},
+        "passed": {"type": "boolean"}
+      }
+    },
+    "captureReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "fixture_results", "reason"],
+      "properties": {
+        "status": {"enum": ["pending_created", "preview_only", "not_deterministic", "regression_failed", "unsupported_language"]},
+        "entry": {"$ref": "https://sker.dev/schemas/entry/v1.1.json"},
+        "proposal_id": {"type": "string", "minLength": 1},
+        "fixture_results": {"type": "array", "items": {"$ref": "#/$defs/fixtureResult"}},
+        "reason": {"type": "string"},
+        "bundle_sha256": {"$ref": "#/$defs/sha256"}
+      },
+      "allOf": [
+        {"if": {"properties": {"status": {"const": "pending_created"}}, "required": ["status"]}, "then": {"required": ["entry", "proposal_id"]}},
+        {"if": {"properties": {"status": {"const": "preview_only"}}, "required": ["status"]}, "then": {"required": ["entry"], "not": {"required": ["proposal_id"]}}},
+        {"if": {"properties": {"status": {"enum": ["not_deterministic", "regression_failed", "unsupported_language"]}}, "required": ["status"]}, "then": {"not": {"required": ["proposal_id"]}, "properties": {"reason": {"minLength": 1}}}}
+      ]
+    }
+  },
+  "tools": [
+    {
+      "name": "sker_consult",
+      "transports": ["stdio", "http"],
+      "description": "Return only locally relevant rules for intent and target paths; low relevance is an explicit no_match. v0.2: optional hybrid recall; lexical hits are never dropped when hybrid is enabled.",
+      "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "$defs": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+        "required": ["intent", "paths"],
+        "properties": {
+          "intent": {"type": "string", "minLength": 1, "maxLength": 4000},
+          "paths": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 512}},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+          "bundle_sha256": {"$ref": "#/$defs/sha256"}
+        }
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "$defs": {
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "error": {"type": "object", "additionalProperties": false, "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}},
+          "ruleMatch": {"$ref": "#/$defs/ruleMatch"}
+        },
+        "required": ["status", "bundle_sha256", "matches"],
+        "properties": {
+          "status": {"enum": ["matched", "no_match", "error"]},
+          "bundle_sha256": {"$ref": "#/$defs/sha256"},
+          "matches": {"type": "array", "items": {"$ref": "#/$defs/ruleMatch"}},
+          "retrieval_mode": {"enum": ["lexical", "hybrid"]},
+          "error": {"$ref": "#/$defs/error"}
+        },
+        "allOf": [
+          {"if": {"properties": {"status": {"const": "error"}}, "required": ["status"]}, "then": {"required": ["error"]}},
+          {"if": {"properties": {"status": {"const": "no_match"}}, "required": ["status"]}, "then": {"properties": {"matches": {"maxItems": 0}}}},
+          {"if": {"properties": {"status": {"const": "matched"}}, "required": ["status"]}, "then": {"properties": {"matches": {"minItems": 1}}}}
+        ]
+      }
+    },
+    {
+      "name": "sker_search",
+      "transports": ["stdio", "http"],
+      "description": "Search rule metadata locally and return locatable results; an empty result is distinct from a tool error.",
+      "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "$defs": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+        "required": ["query"],
+        "properties": {
+          "query": {"type": "string", "minLength": 1, "maxLength": 4000},
+          "paths": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 512}},
+          "domain": {"type": "string", "minLength": 1, "maxLength": 128},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+          "bundle_sha256": {"$ref": "#/$defs/sha256"}
+        }
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "$defs": {
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "error": {"type": "object", "additionalProperties": false, "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}},
+          "ruleMatch": {"$ref": "#/$defs/ruleMatch"}
+        },
+        "required": ["status", "bundle_sha256", "results"],
+        "properties": {
+          "status": {"enum": ["matched", "no_match", "error"]},
+          "bundle_sha256": {"$ref": "#/$defs/sha256"},
+          "results": {"type": "array", "items": {"$ref": "#/$defs/ruleMatch"}},
+          "retrieval_mode": {"enum": ["lexical", "hybrid"]},
+          "error": {"$ref": "#/$defs/error"}
+        },
+        "allOf": [
+          {"if": {"properties": {"status": {"const": "error"}}, "required": ["status"]}, "then": {"required": ["error"]}},
+          {"if": {"properties": {"status": {"const": "no_match"}}, "required": ["status"]}, "then": {"properties": {"results": {"maxItems": 0}}}},
+          {"if": {"properties": {"status": {"const": "matched"}}, "required": ["status"]}, "then": {"properties": {"results": {"minItems": 1}}}}
+        ]
+      }
+    },
+    {
+      "name": "sker_capture_preview",
+      "transports": ["stdio", "http"],
+      "description": "Pure-computation capture preview: local offline structural inference + fixture regression, returns the candidate report WITHOUT writing any file or creating a proposal. The only capture form available over shared HTTP. status=preview_only on success; never auto-activates anything.",
+      "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+      "inputSchema": {"$ref": "#/$defs/captureInput"},
+      "outputSchema": {"$ref": "#/$defs/captureReport"}
+    },
+    {
+      "name": "sker_capture",
+      "transports": ["stdio"],
+      "description": "Local-only capture: same inference and regression as capture_preview, then writes the pending candidate (proposal JSON + fixture files) under .sker/proposals/. Never exposed over HTTP. The candidate has zero effect on consult/check/CI until human review and merge.",
+      "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+      "inputSchema": {"$ref": "#/$defs/captureInput"},
+      "outputSchema": {"$ref": "#/$defs/captureReport"}
+    },
+    {
+      "name": "sker_attest",
+      "transports": ["stdio"],
+      "description": "Locally finalize a credential before commit/PR submission. CI never issues or repairs this credential. Local-only: requires the local workspace diff; not exposed over HTTP.",
+      "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "$defs": {
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "blake3": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "consultTraceEntry": {"$ref": "#/$defs/consultTraceEntry"},
+          "semanticVerdict": {"$ref": "#/$defs/semanticVerdict"}
+        },
+        "required": ["bundle_sha256", "diff_tree_hash", "consult_trace", "semantic_verdicts", "issuer", "created_at"],
+        "properties": {
+          "bundle_sha256": {"$ref": "#/$defs/sha256"},
+          "diff_tree_hash": {"$ref": "#/$defs/blake3"},
+          "consult_trace": {"type": "array", "items": {"$ref": "#/$defs/consultTraceEntry"}},
+          "semantic_verdicts": {"type": "array", "items": {"$ref": "#/$defs/semanticVerdict"}},
+          "issuer": {"enum": ["local_agent", "local_cli", "mcp", "hook", "sker_attest"]},
+          "created_at": {"type": "string", "format": "date-time"}
+        }
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "$defs": {
+          "credential": {"$ref": "#/$defs/credential"}
+        },
+        "required": ["status", "credential"],
+        "properties": {
+          "status": {"const": "created"},
+          "credential": {"$ref": "#/$defs/credential"}
+        }
+      }
+    },
+    {
+      "name": "sker_propose",
+      "transports": ["stdio"],
+      "description": "Create a pending rule proposal for human review; it does not update the active bundle. Local-only disk write; not exposed over HTTP.",
+      "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "$defs": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+        "required": ["entry", "rationale"],
+        "properties": {
+          "entry": {"$ref": "https://sker.dev/schemas/entry/v1.1.json"},
+          "rationale": {"type": "string", "minLength": 1, "maxLength": 8000},
+          "based_on_bundle_sha256": {"$ref": "#/$defs/sha256"}
+        }
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "proposal_id", "state"],
+        "properties": {
+          "status": {"const": "accepted"},
+          "proposal_id": {"type": "string", "minLength": 1},
+          "state": {"const": "pending"}
+        }
+      }
+    }
+  ],
+  "hook_events": {
+    "description": "Host hook adapter protocol via `sker hook` stdin/stdout JSON lines. v0.1 PreToolUse behavior unchanged; v0.2 adds PostToolUse single-file micro-check (30ms P95 budget, reference environment, warm cache).",
+    "PreToolUse": {
+      "input": {
+        "type": "object",
+        "properties": {
+          "hook_event_name": {"const": "PreToolUse"},
+          "tool_name": {"type": "string"},
+          "tool_input": {"type": "object"}
+        }
+      },
+      "output": {
+        "type": "object",
+        "required": ["hookSpecificOutput"],
+        "properties": {
+          "hookSpecificOutput": {
+            "type": "object",
+            "required": ["hookEventName", "additionalContext"],
+            "properties": {
+              "hookEventName": {"const": "PreToolUse"},
+              "additionalContext": {"type": "string"}
+            }
+          }
+        }
+      },
+      "blocking": "CLI --hard-block maps a blocking violation to exit 1; advisory context otherwise. sker_* tools and read-only tools are never blocked."
+    },
+    "PostToolUse": {
+      "input": {
+        "type": "object",
+        "properties": {
+          "hook_event_name": {"const": "PostToolUse"},
+          "tool_name": {"type": "string"},
+          "tool_input": {"type": "object", "description": "Target file resolved from file_path | path | target_path."},
+          "tool_response": {"type": "object"}
+        }
+      },
+      "output": {
+        "type": "object",
+        "required": ["hookSpecificOutput", "micro_check"],
+        "properties": {
+          "hookSpecificOutput": {
+            "type": "object",
+            "required": ["hookEventName", "additionalContext"],
+            "properties": {
+              "hookEventName": {"const": "PostToolUse"},
+              "additionalContext": {"type": "string", "description": "Deterministic BLOCK findings (rule_id + alternative) and semantic signals explicitly marked pending judgment; empty when nothing found."}
+            }
+          },
+          "micro_check": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status", "rule_ids", "elapsed_ms"],
+            "properties": {
+              "status": {"enum": ["completed", "skipped_readonly", "skipped_sker_tool", "out_of_scope", "degraded_timeout", "degraded_error", "degraded_oversize"]},
+              "rule_ids": {"type": "array", "items": {"type": "string"}},
+              "elapsed_ms": {"type": "number", "minimum": 0}
+            }
+          }
+        }
+      },
+      "rules": [
+        "Only the single modified file is checked; deterministic track plus signal extraction only, no semantic adjudication.",
+        "Read-only tools and sker_* tools are skipped with zero blocking and zero context noise.",
+        "Timeout/error/oversize/binary MUST be reported as an explicit degraded status, never as a passed check; full check and CI remain authoritative.",
+        "A deterministic BLOCK finding is injected as an interception signal with rule_id and at least one compliant alternative; exit-code blocking semantics follow the host adapter configuration."
+      ]
+    }
+  }
+}

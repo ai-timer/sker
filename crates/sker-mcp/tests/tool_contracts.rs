@@ -115,15 +115,8 @@ fn pre_tool_use_adapter_preserves_event_and_emits_fast_context_shape() {
 
 #[test]
 fn rmcp_router_exposes_the_contract_tool_names() {
-    let contract: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../specs/003-sker-v0.2/contracts/mcp-tools.json"
-    ))
-    .or_else(|_| {
-        serde_json::from_str(include_str!(
-            "../../../specs/002-sker-release-preview/contracts/mcp-tools.json"
-        ))
-    })
-    .unwrap();
+    let contract: serde_json::Value =
+        serde_json::from_str(include_str!("../../sker-schema/contracts/mcp-tools.json")).unwrap();
     let expected: Vec<_> = contract["tools"]
         .as_array()
         .unwrap()

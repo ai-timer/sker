@@ -5,7 +5,7 @@ use sker_schema::{
     SearchResponse,
 };
 
-#[path = "../../../specs/002-sker-release-preview/contracts/crate-traits.rs"]
+#[path = "../contracts/crate-traits.rs"]
 #[allow(dead_code)]
 mod frozen_contract;
 
