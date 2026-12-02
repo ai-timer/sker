@@ -327,6 +327,32 @@ components:
             outcome:
               type: string
               enum: [pass, block, warn, no_data, mismatch, escalate]
+        lifecycles:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleLifecycleSnapshot'
+    RuleLifecycleSnapshot:
+      type: object
+      additionalProperties: false
+      required: [rule_id]
+      properties:
+        rule_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        kind:
+          type: string
+          enum: [ordinary, incident_hotfix]
+        cooldown_hours:
+          type: integer
+          minimum: 0
+        hotfix_expires_at:
+          type: string
+          format: date-time
+        review_by:
+          type: string
+          format: date
+          description: UTC calendar date (YYYY-MM-DD), never an RFC3339 timestamp. The rule is overdue from 00:00 UTC the day after review_by, matching CalendarDate::is_overdue_at.
     EventBatchReceipt:
       type: object
       additionalProperties: false
@@ -607,8 +633,8 @@ components:
           description: v1.1 governance-sync input; consecutive statistical windows with SNR > 70%. Default trigger threshold is 2 (configurable).
         review_by:
           type: [string, 'null']
-          format: date-time
-          description: v1.1 governance-sync input; the rule's reviewBy deadline from rule_lifecycles.
+          format: date
+          description: v1.1 governance-sync input; the rule's reviewBy deadline from rule_lifecycles as a UTC calendar date (YYYY-MM-DD). Overdue from 00:00 UTC the day after review_by, matching CalendarDate::is_overdue_at.
         days_since_last_hit:
           type: [integer, 'null']
           minimum: 0

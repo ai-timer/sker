@@ -99,25 +99,27 @@ notices AS (
   UNION ALL
 
   -- 3. lifecycle_expired / lifecycle_expiring
+  -- review_by is a UTC calendar date stored at midnight; like CalendarDate::is_overdue_at
+  -- it is overdue only from 00:00 UTC the next day, hence the + interval '1 day'.
   SELECT
     s.rule_id,
     CASE
-      WHEN COALESCE(s.hotfix_expires_at, s.review_by, s.activated_at + make_interval(hours => s.cooldown_hours)) <= now()
+      WHEN COALESCE(s.hotfix_expires_at, s.review_by + interval '1 day', s.activated_at + make_interval(hours => s.cooldown_hours)) <= now()
       THEN 'lifecycle_expired'::text
       ELSE 'lifecycle_expiring'::text
     END AS status,
     0::bigint AS sample_count,
     NULL::float8 AS noise_rate,
     NULL::timestamptz AS last_hit_at,
-    COALESCE(s.hotfix_expires_at, s.review_by, s.activated_at + make_interval(hours => s.cooldown_hours)) AS expires_at,
+    COALESCE(s.hotfix_expires_at, s.review_by + interval '1 day', s.activated_at + make_interval(hours => s.cooldown_hours)) AS expires_at,
     now() AS first_detected_at,
     CASE
-      WHEN COALESCE(s.hotfix_expires_at, s.review_by, s.activated_at + make_interval(hours => s.cooldown_hours)) <= now()
+      WHEN COALESCE(s.hotfix_expires_at, s.review_by + interval '1 day', s.activated_at + make_interval(hours => s.cooldown_hours)) <= now()
       THEN 'Lifecycle deadline has passed.'::text
       ELSE 'Rule lifecycle deadline is approaching.'::text
     END AS message,
     CASE
-      WHEN COALESCE(s.hotfix_expires_at, s.review_by, s.activated_at + make_interval(hours => s.cooldown_hours)) <= now()
+      WHEN COALESCE(s.hotfix_expires_at, s.review_by + interval '1 day', s.activated_at + make_interval(hours => s.cooldown_hours)) <= now()
       THEN 'renew'::text
       ELSE 'review'::text
     END AS action,
@@ -128,7 +130,7 @@ notices AS (
   FROM rule_stats s
   WHERE (s.hotfix_expires_at IS NOT NULL AND s.hotfix_expires_at <= now() + interval '7 days')
      OR (s.cooldown_hours IS NOT NULL AND s.activated_at + make_interval(hours => s.cooldown_hours) <= now() + interval '7 days')
-     OR (s.review_by IS NOT NULL AND s.review_by <= now() + interval '7 days')
+     OR (s.review_by IS NOT NULL AND s.review_by + interval '1 day' <= now() + interval '7 days')
 )
 SELECT
   rule_id,

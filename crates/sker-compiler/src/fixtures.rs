@@ -5,21 +5,29 @@ use sker_schema::{
     normalize_repo_path,
 };
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
 
-fn fixture_path(path: &str) -> PathBuf {
+fn fixture_path(path: &str, source_root: Option<&Path>) -> PathBuf {
     let p = Path::new(path);
-    if p.is_absolute() && p.exists() {
+    if p.is_absolute() {
         return p.to_path_buf();
+    }
+    let normalized = normalize_repo_path(path).unwrap_or_else(|_| path.to_string());
+    if let Some(root) = source_root {
+        let from_source = root.join(&normalized);
+        if from_source.exists() {
+            return from_source;
+        }
     }
     if p.exists() {
         return p.to_path_buf();
     }
     let from_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../")
-        .join(path);
+        .join(&normalized);
     if from_manifest.exists() {
         return from_manifest;
     }
@@ -33,7 +41,10 @@ fn matcher_error(rule: &RuleEntry, detail: impl Into<String>) -> CompileError {
     }
 }
 
-fn resolve_detector_yaml(rule: &RuleEntry) -> Result<Option<String>, CompileError> {
+fn resolve_detector_yaml(
+    rule: &RuleEntry,
+    source_root: Option<&Path>,
+) -> Result<Option<String>, CompileError> {
     if let Some(ref content) = rule.detector_content {
         return Ok(Some(content.clone()));
     }
@@ -58,10 +69,11 @@ fn resolve_detector_yaml(rule: &RuleEntry) -> Result<Option<String>, CompileErro
     let normalized = normalize_repo_path(det_ref)
         .map_err(|error| matcher_error(rule, format!("invalid detector path: {error}")))?;
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../");
-    let candidates = [
-        repo_root.join(&normalized),
-        repo_root.join("examples/sample-playbook").join(&normalized),
-    ];
+    let mut candidates = vec![repo_root.join(&normalized)];
+    if let Some(root) = source_root {
+        candidates.insert(0, root.join(&normalized));
+    }
+    candidates.push(repo_root.join("examples/sample-playbook").join(&normalized));
     for candidate in candidates {
         if candidate.exists() {
             return fs::read_to_string(&candidate).map(Some).map_err(|error| {
@@ -92,8 +104,8 @@ fn signal_language(language: &Language) -> Option<SupportLang> {
     alias.parse().ok()
 }
 
-fn validate_matchers(rule: &RuleEntry) -> Result<(), CompileError> {
-    if let Some(yaml) = resolve_detector_yaml(rule)? {
+fn validate_matchers(rule: &RuleEntry, source_root: Option<&Path>) -> Result<(), CompileError> {
+    if let Some(yaml) = resolve_detector_yaml(rule, source_root)? {
         let configs = ast_grep_config::from_yaml_string::<SupportLang>(&yaml, &Default::default())
             .map_err(|error| {
                 matcher_error(rule, format!("parsing detector YAML/matcher: {error}"))
@@ -125,7 +137,12 @@ fn validate_matchers(rule: &RuleEntry) -> Result<(), CompileError> {
     Ok(())
 }
 
-fn triggers(rule: &RuleEntry, source: &str, path: &str) -> Result<bool, CompileError> {
+fn triggers(
+    rule: &RuleEntry,
+    source: &str,
+    path: &str,
+    source_root: Option<&Path>,
+) -> Result<bool, CompileError> {
     let ext = Path::new(path)
         .extension()
         .and_then(|s| s.to_str())
@@ -156,7 +173,7 @@ fn triggers(rule: &RuleEntry, source: &str, path: &str) -> Result<bool, CompileE
         }
     };
 
-    if let Some(yaml) = resolve_detector_yaml(rule)? {
+    if let Some(yaml) = resolve_detector_yaml(rule, source_root)? {
         let configs = ast_grep_config::from_yaml_string::<SupportLang>(&yaml, &Default::default())
             .map_err(|error| {
                 matcher_error(rule, format!("parsing detector YAML/matcher: {error}"))
@@ -205,13 +222,17 @@ fn triggers(rule: &RuleEntry, source: &str, path: &str) -> Result<bool, CompileE
     }
     Ok(false)
 }
-fn validate_one(rule: &RuleEntry, fixture: &EntryFixture) -> Result<(), CompileError> {
-    let path = fixture_path(&fixture.path);
+fn validate_one(
+    rule: &RuleEntry,
+    fixture: &EntryFixture,
+    source_root: Option<&Path>,
+) -> Result<(), CompileError> {
+    let path = fixture_path(&fixture.path, source_root);
     let source = fs::read_to_string(&path).map_err(|_| CompileError::FixtureFailure {
         rule_id: rule.rule_id.clone(),
         fixture_id: fixture.fixture_id.clone(),
     })?;
-    let found = triggers(rule, &source, &fixture.path)?;
+    let found = triggers(rule, &source, &fixture.path, source_root)?;
     let expected = fixture.expected == FixtureTrigger::Trigger;
     if found != expected {
         return Err(CompileError::FixtureFailure {
@@ -222,12 +243,20 @@ fn validate_one(rule: &RuleEntry, fixture: &EntryFixture) -> Result<(), CompileE
     Ok(())
 }
 pub fn validate_fixtures(rules: &[RuleEntry]) -> Result<(), CompileError> {
+    validate_fixtures_with_roots(rules, &BTreeMap::new())
+}
+
+pub(crate) fn validate_fixtures_with_roots(
+    rules: &[RuleEntry],
+    rule_roots: &BTreeMap<String, PathBuf>,
+) -> Result<(), CompileError> {
     for rule in rules.iter().filter(|r| r.track == RuleTrack::Deterministic) {
-        validate_matchers(rule)?;
+        let source_root = rule_roots.get(&rule.rule_id).map(PathBuf::as_path);
+        validate_matchers(rule, source_root)?;
         let mut positive = false;
         let mut negative = false;
         for fixture in &rule.fixtures {
-            validate_one(rule, fixture)?;
+            validate_one(rule, fixture, source_root)?;
             positive |= fixture.polarity == FixturePolarity::Positive;
             negative |= fixture.polarity == FixturePolarity::Negative;
         }

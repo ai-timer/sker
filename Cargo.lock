@@ -4032,28 +4032,33 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "sker"
-version = "0.1.1-preview"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
  "blake3",
  "clap",
+ "flate2",
  "rmcp",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "sker-analyzer",
  "sker-compiler",
+ "sker-ledger",
  "sker-mcp",
  "sker-retriever",
  "sker-schema",
+ "tar",
  "tokio",
  "ureq",
 ]
 
 [[package]]
 name = "sker-analyzer"
-version = "0.1.1-preview"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ast-grep-config",
@@ -4075,7 +4080,7 @@ dependencies = [
 
 [[package]]
 name = "sker-compiler"
-version = "0.1.1-preview"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ast-grep-config",
@@ -4097,7 +4102,7 @@ dependencies = [
 
 [[package]]
 name = "sker-ledger"
-version = "0.1.1-preview"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4111,7 +4116,7 @@ dependencies = [
 
 [[package]]
 name = "sker-mcp"
-version = "0.1.1-preview"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4131,7 +4136,7 @@ dependencies = [
 
 [[package]]
 name = "sker-retriever"
-version = "0.1.1-preview"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "globset",
@@ -4150,7 +4155,7 @@ dependencies = [
 
 [[package]]
 name = "sker-schema"
-version = "0.1.1-preview"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "blake3",

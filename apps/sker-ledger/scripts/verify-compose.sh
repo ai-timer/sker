@@ -55,6 +55,17 @@ if [[ "$ready" -ne 1 ]]; then
   exit 1
 fi
 
+echo "Verifying all 0001-0005 migrations were applied at startup..."
+ledger_logs="$(docker compose -f "$compose_file" -f "$dev_file" logs ledger 2>/dev/null)"
+for migration in 0001_events 0002_metric_views 0003_human_samples 0004_human_sample_views 0005_expand_event_types; do
+  echo "$ledger_logs" | grep -q "Applied migration: ${migration}.sql" || {
+    echo "Error: migration ${migration}.sql was not applied" >&2
+    docker compose -f "$compose_file" -f "$dev_file" logs ledger >&2
+    exit 1
+  }
+  echo "  ✓ Migration applied: ${migration}.sql"
+done
+
 echo "Verifying unauthenticated access control (Audit #11)..."
 # 1. Unauthenticated request to metrics/overview must return 401
 unauth_code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/v1/metrics/overview)
@@ -73,6 +84,7 @@ echo "  ✓ GET /dashboard open and returned 200"
 
 echo "Ingesting rich governance events via POST /api/v1/events..."
 now_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+today_date="$(date -u +"%Y-%m-%d")"
 ingest_res=$(curl -s -w "\nHTTP_STATUS:%{http_code}" -X POST http://localhost:8080/api/v1/events \
   -H "Authorization: Bearer $LEDGER_BEARER_TOKEN" \
   -H "Content-Type: application/json" \
@@ -89,11 +101,15 @@ ingest_res=$(curl -s -w "\nHTTP_STATUS:%{http_code}" -X POST http://localhost:80
           {
             "rule_id": "rust.no-c-dependencies",
             "cooldown_hours": 24,
-            "review_by": "2026-12-01T00:00:00Z"
+            "review_by": "2026-12-01"
           },
           {
             "rule_id": "py.no-eval",
             "hotfix_expires_at": "2026-11-20T00:00:00Z"
+          },
+          {
+            "rule_id": "go.no-panic",
+            "review_by": "'"$today_date"'"
           }
         ]
       },
@@ -161,12 +177,40 @@ ingest_res=$(curl -s -w "\nHTTP_STATUS:%{http_code}" -X POST http://localhost:80
         "bundle_sha256": "6caf3f1bbfca7d9a0ef515bffbb2d4faedc50554624b197c7689867d023c85cd",
         "counters": { "changed_line_count": 5 },
         "labels": { "outcome": "mismatch" }
+      },
+      {
+        "event_id": "550e8400-e29b-41d4-a716-446655440008",
+        "occurred_at": "'"$now_iso"'",
+        "event_type": "governance_sync",
+        "bundle_sha256": "6caf3f1bbfca7d9a0ef515bffbb2d4faedc50554624b197c7689867d023c85cd",
+        "labels": { "outcome": "pass" }
+      },
+      {
+        "event_id": "550e8400-e29b-41d4-a716-446655440009",
+        "occurred_at": "'"$now_iso"'",
+        "event_type": "adjudication",
+        "rule_id": "rust.no-c-dependencies",
+        "bundle_sha256": "6caf3f1bbfca7d9a0ef515bffbb2d4faedc50554624b197c7689867d023c85cd",
+        "track": "semantic",
+        "state": "comply",
+        "labels": { "outcome": "pass" }
       }
     ]
   }')
 
 echo "Event ingest response: $ingest_res"
 echo "$ingest_res" | grep -q 'HTTP_STATUS:202' || { echo "Ingest failed" >&2; exit 1; }
+echo "$ingest_res" | node -e '
+const fs = require("node:fs");
+const body = fs.readFileSync(0, "utf8").split("\nHTTP_STATUS:")[0];
+const receipt = JSON.parse(body);
+for (const id of ["550e8400-e29b-41d4-a716-446655440008", "550e8400-e29b-41d4-a716-446655440009"]) {
+  if (!receipt.accepted_event_ids.includes(id)) {
+    throw new Error(`Expected v0.2 event ${id} to be accepted into governance_events`);
+  }
+}
+console.log("  ✓ POST /api/v1/events accepted governance_sync and adjudication events (HTTP 202)");
+'
 
 echo "Querying GET /api/v1/metrics/overview..."
 metrics_json=$(curl -sf http://localhost:8080/api/v1/metrics/overview \
@@ -217,6 +261,152 @@ if (!expired) {
   throw new Error("Expected py.no-eval to have lifecycle_expired notice");
 }
 console.log(`  ✓ Rule health notice: ${expired.rule_id} -> ${expired.status}: ${expired.message}`);
-' <<< "$health_json"
+const reviewExpired = notices.find(n => n.rule_id === "rust.no-c-dependencies" && n.status === "lifecycle_expired");
+if (!reviewExpired) {
+  throw new Error("Expected rust.no-c-dependencies (review_by 2026-12-01, past) to be lifecycle_expired");
+}
+if (reviewExpired.review_by !== "2026-12-01") {
+  throw new Error(`Expected review_by echoed as YYYY-MM-DD "2026-12-01", got ${JSON.stringify(reviewExpired.review_by)}`);
+}
+console.log(`  ✓ Rule health notice: ${reviewExpired.rule_id} -> ${reviewExpired.status} (review_by=${reviewExpired.review_by})`);
+const today = process.argv[1];
+const boundary = notices.find(n => n.rule_id === "go.no-panic");
+if (!boundary || boundary.status !== "lifecycle_expiring") {
+  throw new Error(`Expected go.no-panic (review_by = today ${today}) to be lifecycle_expiring, not expired on its review_by day; got ${JSON.stringify(boundary)}`);
+}
+if (boundary.review_by !== today) {
+  throw new Error(`Expected go.no-panic review_by ${today}, got ${JSON.stringify(boundary.review_by)}`);
+}
+console.log(`  ✓ Boundary day check: go.no-panic review_by=${boundary.review_by} (today) is ${boundary.status}, not overdue`);
+for (const n of notices) {
+  if (n.review_by !== undefined && n.review_by !== null && !/^\d{4}-\d{2}-\d{2}$/.test(n.review_by)) {
+    throw new Error(`review_by must be a YYYY-MM-DD calendar date, got ${JSON.stringify(n.review_by)} on ${n.rule_id}`);
+  }
+}
+console.log("  ✓ All review_by values are YYYY-MM-DD calendar dates");
+' "$today_date" <<< "$health_json"
+
+echo "Verifying legacy RFC3339 review_by is rejected with HTTP 422..."
+legacy_res=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:8080/api/v1/events \
+  -H "Authorization: Bearer $LEDGER_BEARER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "schema_version": "sker.ledger-events/v1",
+    "events": [
+      {
+        "event_id": "550e8400-e29b-41d4-a716-446655440200",
+        "occurred_at": "'"$now_iso"'",
+        "event_type": "compile",
+        "bundle_sha256": "6caf3f1bbfca7d9a0ef515bffbb2d4faedc50554624b197c7689867d023c85cd",
+        "lifecycles": [
+          { "rule_id": "rust.no-c-dependencies", "review_by": "2026-12-01T00:00:00Z" }
+        ]
+      }
+    ]
+  }')
+[[ "$legacy_res" -eq 422 ]] || { echo "Expected HTTP 422 for RFC3339 review_by, got $legacy_res" >&2; exit 1; }
+echo "  ✓ POST /api/v1/events with RFC3339 review_by returned 422"
+
+echo "Ingesting human audit samples via POST /api/v1/human-samples..."
+samples_res=$(curl -s -w "\nHTTP_STATUS:%{http_code}" -X POST http://localhost:8080/api/v1/human-samples \
+  -H "Authorization: Bearer $LEDGER_BEARER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "schema_version": "sker.human-samples/v1",
+    "samples": [
+      {
+        "sample_id": "550e8400-e29b-41d4-a716-446655440100",
+        "reviewer": "smoke-reviewer",
+        "credential_blake3": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "rule_id": "sec-sql-injection",
+        "claimed_state": "comply",
+        "verdict": "agree",
+        "reviewed_at": "'"$now_iso"'"
+      },
+      {
+        "sample_id": "550e8400-e29b-41d4-a716-446655440101",
+        "reviewer": "smoke-reviewer",
+        "credential_blake3": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "rule_id": "sec-sql-injection",
+        "claimed_state": "comply",
+        "verdict": "false_comply",
+        "evidence_ref": "apps/sker-ledger/src/db.rs#L50",
+        "reviewed_at": "'"$now_iso"'"
+      },
+      {
+        "sample_id": "550e8400-e29b-41d4-a716-446655440102",
+        "reviewer": "smoke-reviewer",
+        "credential_blake3": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "rule_id": "sec-sql-injection",
+        "claimed_state": "not_triggered_in_logic",
+        "verdict": "false_comply",
+        "evidence_ref": "apps/sker-ledger/src/db.rs#L77",
+        "reviewed_at": "'"$now_iso"'"
+      },
+      {
+        "sample_id": "550e8400-e29b-41d4-a716-446655440103",
+        "reviewer": "smoke-reviewer",
+        "credential_blake3": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "rule_id": "sec-sql-injection",
+        "claimed_state": "not_triggered_in_logic",
+        "verdict": "agree",
+        "reviewed_at": "'"$now_iso"'"
+      }
+    ]
+  }')
+echo "Human samples ingest response: $samples_res"
+echo "$samples_res" | grep -q 'HTTP_STATUS:202' || { echo "Human sample ingest failed" >&2; exit 1; }
+echo "$samples_res" | node -e '
+const fs = require("node:fs");
+const body = fs.readFileSync(0, "utf8").split("\nHTTP_STATUS:")[0];
+const receipt = JSON.parse(body);
+if (receipt.accepted_sample_ids.length !== 4) {
+  throw new Error(`Expected 4 accepted samples, got ${receipt.accepted_sample_ids.length}`);
+}
+console.log("  ✓ POST /api/v1/human-samples accepted 4 samples (agree + false_comply)");
+'
+
+echo "Verifying false_comply without evidence_ref is rejected with HTTP 422..."
+bad_sample_res=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:8080/api/v1/human-samples \
+  -H "Authorization: Bearer $LEDGER_BEARER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "schema_version": "sker.human-samples/v1",
+    "samples": [
+      {
+        "sample_id": "550e8400-e29b-41d4-a716-446655440201",
+        "reviewer": "smoke-reviewer",
+        "credential_blake3": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "rule_id": "sec-sql-injection",
+        "claimed_state": "comply",
+        "verdict": "false_comply",
+        "reviewed_at": "'"$now_iso"'"
+      }
+    ]
+  }')
+[[ "$bad_sample_res" -eq 422 ]] || { echo "Expected HTTP 422 for false_comply without evidence_ref, got $bad_sample_res" >&2; exit 1; }
+echo "  ✓ POST /api/v1/human-samples false_comply without evidence_ref returned 422"
+
+echo "Querying GET /api/v1/metrics/human-sampling..."
+sampling_json=$(curl -sf http://localhost:8080/api/v1/metrics/human-sampling \
+  -H "Authorization: Bearer $LEDGER_BEARER_TOKEN")
+echo "Human sampling metrics response JSON:"
+echo "$sampling_json" | node -e 'console.log(JSON.stringify(JSON.parse(require("node:fs").readFileSync(0, "utf8")), null, 2))'
+
+node -e '
+const fs = require("node:fs");
+const data = JSON.parse(fs.readFileSync(0, "utf8"));
+if (data.sample_count !== 4) throw new Error(`Expected sample_count 4, got ${data.sample_count}`);
+if (data.agreement_count !== 2) throw new Error(`Expected agreement_count 2, got ${data.agreement_count}`);
+if (data.false_comply_count !== 2) throw new Error(`Expected false_comply_count 2, got ${data.false_comply_count}`);
+if (typeof data.mismatch_rate !== "number" || Math.abs(data.mismatch_rate - 0.5) > 1e-9) {
+  throw new Error(`Expected real mismatch_rate 0.5, got ${JSON.stringify(data.mismatch_rate)}`);
+}
+if (typeof data.cohens_kappa !== "number" || Math.abs(data.cohens_kappa) > 1e-9) {
+  throw new Error(`Expected non-null Cohen'"'"'s kappa 0.0 for balanced 2x2 matrix, got ${JSON.stringify(data.cohens_kappa)}`);
+}
+if (data.freshness !== "fresh") throw new Error(`Expected freshness fresh, got ${JSON.stringify(data.freshness)}`);
+console.log(`  ✓ Human sampling: mismatch_rate=${data.mismatch_rate}, cohens_kappa=${data.cohens_kappa}, samples=${data.sample_count}, freshness=${data.freshness}`);
+' <<< "$sampling_json"
 
 echo "=== Docker Compose Smoke Test: ALL PASSED ==="

@@ -1,0 +1,3 @@
+-- Expand event_type CHECK to the full v0.2 OpenAPI enum (adds human_sample, governance_sync, adjudication).
+ALTER TABLE governance_events DROP CONSTRAINT IF EXISTS governance_events_event_type_check;
+ALTER TABLE governance_events ADD CONSTRAINT governance_events_event_type_check CHECK (event_type IN ('consult','search','check','attest','proposal','ci_gate','replay','compile','human_sample','governance_sync','adjudication'));

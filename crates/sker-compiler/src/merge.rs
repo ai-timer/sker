@@ -1,12 +1,15 @@
-use crate::fixtures::validate_fixtures;
 use sker_schema::{
     CompileError, OverrideGraph, RuleEntry, RuleSeverity, RuleSource, RuleSourceKind,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 pub(crate) fn merge(
     sources: &[RuleSource],
     fixtures: bool,
+    source_roots: &BTreeMap<String, PathBuf>,
 ) -> Result<(Vec<sker_schema::SourceLock>, Vec<RuleEntry>), CompileError> {
     let mut locks = Vec::new();
     let mut rules = BTreeMap::<String, RuleEntry>::new();
@@ -77,7 +80,30 @@ pub(crate) fn merge(
     }
     let rules: Vec<_> = rules.into_values().collect();
     if fixtures {
-        validate_fixtures(&rules)?;
+        let rule_roots = sources
+            .iter()
+            .filter_map(|source| {
+                source_roots
+                    .get(&source.lock.source_id)
+                    .map(|root| (source.lock.source_id.clone(), root.clone()))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let roots_by_rule = rules
+            .iter()
+            .filter_map(|rule| {
+                sources
+                    .iter()
+                    .find(|source| {
+                        source
+                            .rules
+                            .iter()
+                            .any(|entry| entry.rule_id == rule.rule_id)
+                    })
+                    .and_then(|source| rule_roots.get(&source.lock.source_id))
+                    .map(|root| (rule.rule_id.clone(), root.clone()))
+            })
+            .collect::<BTreeMap<_, _>>();
+        crate::fixtures::validate_fixtures_with_roots(&rules, &roots_by_rule)?;
     }
     Ok((locks, rules))
 }

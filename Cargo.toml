@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.1-preview"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 readme = "README.md"
@@ -41,6 +41,8 @@ safetensors = "0.8"
 tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 tar = "0.4"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+rustls-pki-types = "1"
 unicode-normalization = "0.1"
 
 # 通用工程库

@@ -91,6 +91,7 @@ async fn postgres_migrations_and_queries_when_test_database_is_configured() {
         include_str!("../migrations/0002_metric_views.sql"),
         include_str!("../migrations/0003_human_samples.sql"),
         include_str!("../migrations/0004_human_sample_views.sql"),
+        include_str!("../migrations/0005_expand_event_types.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     }

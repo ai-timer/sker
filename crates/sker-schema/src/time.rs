@@ -192,6 +192,11 @@ impl CalendarDate {
             .expect("CalendarDate invariants guarantee a valid NaiveDate")
     }
 
+    /// Converts this [`CalendarDate`] into UTC midnight as a [`chrono::DateTime<Utc>`].
+    pub fn to_utc_midnight(self) -> DateTime<Utc> {
+        self.to_naive().and_time(chrono::NaiveTime::MIN).and_utc()
+    }
+
     /// Returns `true` if the UTC calendar date at `at` is strictly past `self`.
     pub fn is_overdue_at(self, at: Timestamp) -> bool {
         at.date_utc() > self
@@ -295,6 +300,10 @@ mod tests {
     fn calendar_date_strict_parse_and_overdue() {
         let date: CalendarDate = "2026-12-01".parse().unwrap();
         assert_eq!(date.to_string(), "2026-12-01");
+        assert_eq!(
+            Timestamp::from_chrono(date.to_utc_midnight()).to_string(),
+            "2026-12-01T00:00:00Z"
+        );
         assert!("2026-12-1".parse::<CalendarDate>().is_err());
         assert!("2026-12-01T00:00:00Z".parse::<CalendarDate>().is_err());
         assert!("2026-02-30".parse::<CalendarDate>().is_err());

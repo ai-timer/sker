@@ -2,6 +2,8 @@ use crate::merge::merge;
 use sker_schema::{
     BundleMetadata, CompileError, CompileRequest, RuleBundle, Timestamp, compute_bundle_sha256,
 };
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// Stateless compiler implementing the schema crate's canonical boundary trait.
 #[derive(Debug, Default, Clone, Copy)]
@@ -12,7 +14,14 @@ impl sker_schema::BundleCompiler for Compiler {
     }
 }
 pub fn compile(request: &CompileRequest) -> Result<RuleBundle, CompileError> {
-    let (sources, rules) = merge(&request.sources, true)?;
+    compile_with_source_roots(request, &BTreeMap::new())
+}
+
+pub fn compile_with_source_roots(
+    request: &CompileRequest,
+    source_roots: &BTreeMap<String, PathBuf>,
+) -> Result<RuleBundle, CompileError> {
+    let (sources, rules) = merge(&request.sources, true, source_roots)?;
     let hash = compute_bundle_sha256(&sources, &rules)?;
     let bundle = RuleBundle {
         schema_version: "sker.bundle/v1".into(),

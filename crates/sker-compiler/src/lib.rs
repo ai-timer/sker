@@ -9,7 +9,7 @@ mod publish;
 pub mod remote;
 pub mod sources;
 
-pub use bundle::{Compiler, compile, compile_repository_rules};
+pub use bundle::{Compiler, compile, compile_repository_rules, compile_with_source_roots};
 pub use cache::{default_cache_dir, prune_cache_dirs};
 pub use fixtures::validate_fixtures;
 pub use presets::EmbeddedPresetCatalog;

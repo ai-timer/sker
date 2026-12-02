@@ -1,7 +1,10 @@
 use super::{atomic_json, find_repo};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use sker_schema::Timestamp;
-use std::path::Path;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 pub fn run(
     repo: &Path,
@@ -19,6 +22,35 @@ pub fn run(
     let (mut sources, _has_federated) = sker_compiler::load_federated_sources(&root, update_lock)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
+    let mut source_roots = BTreeMap::<String, PathBuf>::new();
+    let lock_path = root.join(".sker.lock");
+    if lock_path.exists() {
+        let lock: sker_compiler::LockFile = serde_yaml_ng::from_slice(
+            &std::fs::read(&lock_path)
+                .with_context(|| format!("reading {}", lock_path.display()))?,
+        )
+        .with_context(|| format!("parsing {}", lock_path.display()))?;
+        for locked in lock.sources {
+            if !sources
+                .iter()
+                .any(|source| source.lock.source_id == locked.source_id)
+            {
+                continue;
+            }
+            let source_root = if let Some(remote) = locked.remote {
+                sker_compiler::default_cache_dir().join(remote.archive_sha256)
+            } else {
+                let path = root.join(locked.path);
+                if path.is_file() {
+                    path.parent().unwrap_or(&root).to_path_buf()
+                } else {
+                    path
+                }
+            };
+            source_roots.insert(locked.source_id, source_root);
+        }
+    }
+
     let local_rules = super::support::load_rules(&src)?;
     let local_hash = sker_schema::compute_bundle_sha256(&[], &local_rules)?;
     let local_lock = sker_schema::SourceLock {
@@ -31,12 +63,14 @@ pub fn run(
         lock: local_lock,
         rules: local_rules,
     });
+    source_roots.insert("repository".into(), src.clone());
 
     let req = sker_schema::CompileRequest {
         sources,
         compiler_version: env!("CARGO_PKG_VERSION").into(),
     };
-    let b = sker_compiler::compile(&req).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let b = sker_compiler::compile_with_source_roots(&req, &source_roots)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     let target_dir = if let Some(o) = out {
         std::fs::create_dir_all(o)?;

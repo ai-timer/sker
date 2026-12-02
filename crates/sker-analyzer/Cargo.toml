@@ -28,3 +28,7 @@ dockerfile-parser.workspace = true
 [[bench]]
 name = "incremental_10k"
 harness = false
+
+[[bench]]
+name = "post_tool_use_bench"
+harness = false

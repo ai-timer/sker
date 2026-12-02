@@ -138,7 +138,7 @@ pub async fn rule_health(
                 obj["consecutive_noisy_windows"] = json!(c);
             }
             if let Some(rev) = r.10 {
-                obj["review_by"] = json!(rev.to_rfc3339());
+                obj["review_by"] = json!(rev.date_naive().to_string());
             }
             if let Some(days_hit) = r.11 {
                 obj["days_since_last_hit"] = json!(days_hit);

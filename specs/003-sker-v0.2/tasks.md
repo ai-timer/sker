@@ -137,21 +137,21 @@
 
 ### Milestone v0.2.0 Gate (US1–US7) 🎯
 
-- [ ] T065 [P] [US1-US7] 在 `crates/sker-cli/tests/e2e_v020.rs` 中运行 Sker v0.2.0 端到端完整测试：远端同步 → 预设导入 → 规则 capture 泛化 → 混合检索 → HTTP MCP 只读查询 → 微检触发；验收: `cargo test -p sker-cli --test e2e_v020`
-- [ ] T066 [P] [US5] 在 `benches/post_tool_use_bench.rs` 中编写 Criterion 基准测试，在常驻 bundle 缓存下验证 1000 次单文件 PostToolUse 微检，断言 P95 耗时 ≤ 30ms；验收: `cargo bench --bench post_tool_use_bench`
-- [ ] T067 [P] [US6] 执行 Linux musl 与 Windows 跨平台构建验收：  
+- [x] T065 [P] [US1-US7] 在 `crates/sker-cli/tests/e2e_v020.rs` 中运行 Sker v0.2.0 端到端完整测试：远端同步 → 预设导入 → 规则 capture 泛化 → 混合检索 → HTTP MCP 只读查询 → 微检触发；验收: `cargo test -p sker-cli --test e2e_v020`
+- [x] T066 [P] [US5] 在 `benches/post_tool_use_bench.rs` 中编写 Criterion 基准测试，在常驻 bundle 缓存下验证 1000 次单文件 PostToolUse 微检，断言 P95 耗时 ≤ 30ms；验收: `cargo bench --bench post_tool_use_bench`
+- [x] T067 [P] [US6] 执行 Linux musl 与 Windows 跨平台构建验收：
   1. `cargo check --target x86_64-pc-windows-msvc --workspace`（纯 Rust 源码兼容性验证）；  
   2. musl 容器静态产物验证：在 Alpine/Scratch 容器中运行静态编译二进制 `sker --version` 验证零 glibc 链接；  
   验收: 跨平台编译与容器内执行成功无动态链接错误
-- [ ] T068 [US1-US7] 对照 `specs/003-sker-v0.2/quickstart.md` 第 1–3 节执行全部验收指令，验证无任何流程阻塞；验收: 手动或脚本执行 quickstart 对应命令通过
+- [x] T068 [US1-US7] 对照 `specs/003-sker-v0.2/quickstart.md` 第 1–3 节执行全部验收指令，验证无任何流程阻塞；验收: 手动或脚本执行 quickstart 对应命令通过
 
 ### Milestone v0.2.1 Gate (US8–US10) 🏁
 
-- [ ] T069 [P] [US8-US10] 在 `crates/sker-cli/tests/e2e_v021_governance.rs` 中运行治理全链路测试：Ledger 产生高噪规则 → `governance sync` 提 PR → PR 内 `/sker approve-escalate` 评论裁决 → CI 放行 → 人工抽样写入 Ledger → Cohen's kappa 达标；验收: `cargo test -p sker-cli --test e2e_v021_governance`
-- [ ] T070 [US1-US10] 执行 Constitution 宪法级终极质量门禁：  
+- [x] T069 [P] [US8-US10] 在 `crates/sker-cli/tests/e2e_v021_governance.rs` 中运行治理全链路测试：Ledger 产生高噪规则 → `governance sync` 提 PR → PR 内 `/sker approve-escalate` 评论裁决 → CI 放行 → 人工抽样写入 Ledger → Cohen's kappa 达标；验收: `cargo test -p sker-cli --test e2e_v021_governance`
+- [x] T070 [US1-US10] 执行 Constitution 宪法级终极质量门禁：
   `cargo test --workspace && cargo clippy --workspace -- -D warnings && action/scripts/test-action.sh`  
   验收: 全部 Crate 测试、Clippy 与 Action 测试 100% PASS，0 warning
-- [ ] T071 [US1-US10] 同步并更新 `README.md` 与用户手册文档，将 v0.2.0/v0.2.1 的新增特性、CLI 命令、预设包列表与 MCP HTTP 接入指南更新完整；验收: `git diff` 确认文档更新详实无遗漏
+- [x] T071 [US1-US10] 同步并更新 `README.md` 与用户手册文档，将 v0.2.0/v0.2.1 的新增特性、CLI 命令、预设包列表与 MCP HTTP 接入指南更新完整；验收: `git diff` 确认文档更新详实无遗漏
 
 ---
 

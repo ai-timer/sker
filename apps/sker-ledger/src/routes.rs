@@ -8,9 +8,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sker_schema::{
-    ClaimedState, EventCounters, EventLabels, GovernanceEvent, GovernanceEventType, HashDigest,
-    HealthStatus, HumanSample, HumanSampleVerdict, RuleId, RuleLifecycleSnapshot, RuleTrack,
-    SemanticVerdictState, Timestamp, Uuid,
+    CalendarDate, ClaimedState, EventCounters, EventLabels, GovernanceEvent, GovernanceEventType,
+    HashDigest, HealthStatus, HumanSample, HumanSampleVerdict, RuleId, RuleLifecycleSnapshot,
+    RuleTrack, SemanticVerdictState, Timestamp, Uuid,
 };
 
 use crate::{AppState, health, metrics, metrics_store};
@@ -187,11 +187,11 @@ async fn ingest_events(
             let cooldown = lifecycle
                 .cooldown_hours
                 .and_then(|value| i32::try_from(value).ok());
-            let hotfix_expires_at = lifecycle.hotfix_expires_at.map(|value| value.to_string());
-            let review_by = lifecycle.review_by.map(|value| value.to_string());
+            let hotfix_expires_at = lifecycle.hotfix_expires_at.map(Timestamp::to_chrono);
+            let review_by = lifecycle.review_by.map(CalendarDate::to_utc_midnight);
             sqlx::query(
-                "INSERT INTO rule_lifecycles(rule_id, cooldown_hours, hotfix_expires_at, review_by) \
-                 VALUES ($1, $2, $3::timestamptz, $4::timestamptz) \
+                "INSERT INTO rule_lifecycles(rule_id, activated_at, cooldown_hours, hotfix_expires_at, review_by) \
+                 VALUES ($1, now(), $2, $3, $4) \
                  ON CONFLICT(rule_id) DO UPDATE SET \
                    cooldown_hours = EXCLUDED.cooldown_hours, \
                    hotfix_expires_at = EXCLUDED.hotfix_expires_at, \

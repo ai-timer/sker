@@ -44,6 +44,29 @@ use crate::cache::{
     write_cached_manifest,
 };
 
+fn request_agent() -> Result<ureq::Agent, SyncError> {
+    let mut tls = ureq::tls::TlsConfig::builder().build();
+    if let Ok(ca_file) = std::env::var("SKER_TLS_CA_FILE")
+        && !ca_file.trim().is_empty()
+    {
+        let pem = fs::read_to_string(ca_file.trim()).map_err(|error| SyncError::CacheIo {
+            detail: format!("reading SKER_TLS_CA_FILE: {error}"),
+        })?;
+        let certificate = ureq::tls::Certificate::from_pem(pem.as_bytes()).map_err(|error| {
+            SyncError::CacheIo {
+                detail: format!("parsing SKER_TLS_CA_FILE: {error}"),
+            }
+        })?;
+        tls = ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::new_with_certs(&[certificate]))
+            .build();
+    }
+    Ok(ureq::Agent::config_builder()
+        .tls_config(tls)
+        .build()
+        .new_agent())
+}
+
 /// Resolves the effective download URL for a remote playbook.
 /// Handles standard archive URLs as well as GitHub / GitLab repository tag archives.
 pub fn resolve_archive_url(source: &RemotePlaybookRef) -> String {
@@ -723,7 +746,7 @@ impl sker_schema::RemotePlaybookSync for RemoteSyncer {
             })?;
             download_archive_to_temp(file, &self.cache_root, &target_url, MAX_ARCHIVE_BYTES)?
         } else {
-            let mut req = ureq::get(&target_url);
+            let mut req = request_agent()?.get(&target_url);
 
             // Credentials are ONLY resolved from the environment variable named in `token_env`.
             if let Some(token_env) = &source.token_env {

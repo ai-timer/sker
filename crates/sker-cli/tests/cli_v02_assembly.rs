@@ -479,7 +479,7 @@ fn governance_dry_run_reads_ledger_health_without_opening_prs() {
             "message": "rule is noisy",
             "action": "review",
             "consecutive_noisy_windows": 3,
-            "review_by": "2027-01-02T03:04:05Z",
+            "review_by": "2027-01-02",
             "days_since_last_hit": 1,
             "activated_at": null
         }]

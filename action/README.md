@@ -28,11 +28,11 @@ jobs:
 
       - name: Install Sker CLI
         run: |
-          curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.1.1-preview/sker-installer.sh | sh
+          curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.2.0/sker-installer.sh | sh
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Run Sker Governance Gate
-        uses: ai-timer/sker/action@v0.1.1-preview
+        uses: ai-timer/sker/action@v0.2.0
         with:
           sker-path: sker
           sarif-file: sker-results.sarif
@@ -64,7 +64,7 @@ A reviewer can release an `escalate` credential verdict only by posting the exac
 
 Each accepted adjudication is bound to the PR head commit at comment creation. A later commit or force-push changes `head_sha`, so the earlier adjudication no longer releases the escalation. The action writes contract-shaped `--adjudications` and `--pr-context` JSON files and supplies both to `sker verify-credential`.
 
-This requires a Sker CLI that implements the v0.2.1 adjudication flags. Older CLIs fail closed when an escalation remains; they cannot use an approval comment to bypass credential verification.
+This requires a Sker CLI that implements the v0.2.0 adjudication flags. Older CLIs fail closed when an escalation remains; they cannot use an approval comment to bypass credential verification.
 
 ## Action Inputs
 
