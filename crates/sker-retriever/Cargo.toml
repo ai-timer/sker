@@ -16,8 +16,6 @@ unicode-normalization.workspace = true
 globset.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
-anyhow.workspace = true
 serde_yaml_ng.workspace = true
 ureq.workspace = true
 

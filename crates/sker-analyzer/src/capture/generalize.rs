@@ -76,7 +76,8 @@ pub fn generalize_pattern(input: &CaptureInput) -> Result<GeneralizedPattern, Ca
 
 fn is_natural_language_or_ambiguous(text: &str) -> bool {
     let words: Vec<&str> = text.split_whitespace().collect();
-    if words.len() > 3
+    let upper = text.to_uppercase();
+    words.len() > 3
         && !text.contains('(')
         && !text.contains('{')
         && !text.contains('=')
@@ -85,17 +86,13 @@ fn is_natural_language_or_ambiguous(text: &str) -> bool {
         && !text.contains(':')
         && !text.contains(';')
         && !text.contains('/')
-        && !text.to_uppercase().starts_with("SELECT")
-        && !text.to_uppercase().starts_with("DROP")
-        && !text.to_uppercase().starts_with("DELETE")
-        && !text.to_uppercase().starts_with("FROM")
-        && !text.to_uppercase().starts_with("USER")
-        && !text.to_uppercase().starts_with("RUN")
-        && !text.to_uppercase().starts_with("ENV")
-    {
-        return true;
-    }
-    false
+        && !upper.starts_with("SELECT")
+        && !upper.starts_with("DROP")
+        && !upper.starts_with("DELETE")
+        && !upper.starts_with("FROM")
+        && !upper.starts_with("USER")
+        && !upper.starts_with("RUN")
+        && !upper.starts_with("ENV")
 }
 
 fn generalize_sql(

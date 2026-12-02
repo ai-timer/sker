@@ -4060,7 +4060,6 @@ dependencies = [
 name = "sker-analyzer"
 version = "0.2.0"
 dependencies = [
- "anyhow",
  "ast-grep-config",
  "ast-grep-core",
  "ast-grep-language",
@@ -4069,26 +4068,22 @@ dependencies = [
  "gix",
  "gix-imara-diff",
  "globset",
- "rkyv",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "sker-schema",
  "sqlparser",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "sker-compiler"
 version = "0.2.0"
 dependencies = [
- "anyhow",
  "ast-grep-config",
  "ast-grep-core",
  "ast-grep-language",
  "blake3",
  "flate2",
- "globset",
  "rkyv",
  "serde",
  "serde_json",
@@ -4096,7 +4091,6 @@ dependencies = [
  "sha2 0.10.9",
  "sker-schema",
  "tar",
- "thiserror 2.0.21",
  "ureq",
 ]
 
@@ -4110,7 +4104,6 @@ dependencies = [
  "serde_json",
  "sker-schema",
  "sqlx",
- "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -4121,7 +4114,6 @@ dependencies = [
  "anyhow",
  "axum",
  "blake3",
- "globset",
  "rkyv",
  "rmcp",
  "schemars",
@@ -4130,7 +4122,6 @@ dependencies = [
  "serde_yaml_ng",
  "sker-retriever",
  "sker-schema",
- "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -4138,7 +4129,6 @@ dependencies = [
 name = "sker-retriever"
 version = "0.2.0"
 dependencies = [
- "anyhow",
  "globset",
  "safetensors",
  "serde",
@@ -4147,7 +4137,6 @@ dependencies = [
  "sker-compiler",
  "sker-schema",
  "tantivy",
- "thiserror 2.0.21",
  "tokenizers",
  "unicode-normalization",
  "ureq",
@@ -4157,7 +4146,6 @@ dependencies = [
 name = "sker-schema"
 version = "0.2.0"
 dependencies = [
- "anyhow",
  "blake3",
  "chrono",
  "rkyv",
