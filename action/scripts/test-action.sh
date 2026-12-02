@@ -150,4 +150,134 @@ adv_verify_code=$?
 set -e
 [[ "$adv_verify_code" -ne 0 ]] || { echo "Adversarial Agent PR unexpectedly passed verify-pr.sh without credential" >&2; exit 1; }
 
-echo "Action syntax and 0/1/2 × Agent/human gate matrix passed."
+node - "$root" "$tmp" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const [root, temporary] = process.argv.slice(2);
+const suite = path.join(temporary, 'adjudications');
+const bin = path.join(suite, 'bin');
+fs.mkdirSync(bin, { recursive: true });
+const currentSha = 'a'.repeat(40);
+const staleSha = 'd'.repeat(40);
+const baseSha = 'b'.repeat(40);
+const mockSker = path.join(bin, 'sker');
+fs.writeFileSync(mockSker, `#!/usr/bin/env node
+'use strict';
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'verify-credential' && args[1] === '--help') {
+  console.log('--credential --report --adjudications --pr-context');
+  process.exit(0);
+}
+if (args[0] !== 'verify-credential') process.exit(2);
+const value = flag => {
+  const index = args.indexOf(flag);
+  return index < 0 ? '' : args[index + 1];
+};
+try {
+  const credential = JSON.parse(fs.readFileSync(value('--credential'), 'utf8'));
+  const report = JSON.parse(fs.readFileSync(value('--report'), 'utf8'));
+  const adjudications = JSON.parse(fs.readFileSync(value('--adjudications'), 'utf8'));
+  const context = JSON.parse(fs.readFileSync(value('--pr-context'), 'utf8'));
+  if (!Array.isArray(adjudications) || !/^[0-9a-f]{40}$/.test(context.head_sha)) process.exit(2);
+  for (const verdict of credential.semantic_verdicts) {
+    if (verdict.state !== 'escalate') continue;
+    const approval = adjudications.find(item => item.rule_id === verdict.rule_id);
+    if (!approval) process.exit(1);
+    if (approval.approver_login.toLowerCase() === context.author_login.toLowerCase()) process.exit(1);
+    if (!['write', 'maintain', 'codeowner'].includes(approval.approver_permission)) process.exit(1);
+    if (approval.head_sha !== context.head_sha || approval.pr_number !== context.pr_number) process.exit(1);
+    if (!report.findings.some(finding => finding.rule_id === approval.rule_id)) process.exit(1);
+  }
+  process.exit(0);
+} catch {
+  process.exit(2);
+}
+`, { mode: 0o755 });
+const mockGh = path.join(bin, 'gh');
+fs.writeFileSync(mockGh, `#!/usr/bin/env node
+'use strict';
+const fs = require('node:fs');
+const endpoint = process.argv.at(-1);
+const fixture = JSON.parse(fs.readFileSync(process.env.MOCK_GH_FIXTURE, 'utf8'));
+const slurp = process.argv.includes('--slurp');
+if (endpoint.includes('/pulls/')) process.stdout.write(JSON.stringify(fixture.pr));
+else if (endpoint.includes('/issues/') && endpoint.includes('/comments')) process.stdout.write(JSON.stringify(slurp ? [fixture.comments] : fixture.comments));
+else if (endpoint.includes('/issues/') && endpoint.includes('/timeline')) process.stdout.write(JSON.stringify(slurp ? [fixture.timeline] : fixture.timeline));
+else if (endpoint.includes('/collaborators/') && endpoint.endsWith('/permission')) process.stdout.write(JSON.stringify({ permission: fixture.permission }));
+else if (endpoint.includes('/contents/.github/CODEOWNERS')) {
+  if (fixture.codeowners === null) {
+    console.error('gh: Not Found (HTTP 404)');
+    process.exit(1);
+  }
+  process.stdout.write(JSON.stringify({ encoding: 'base64', content: Buffer.from(fixture.codeowners).toString('base64') }));
+} else {
+  console.error('unexpected gh endpoint: ' + endpoint);
+  process.exit(1);
+}
+`, { mode: 0o755 });
+const report = {
+  schema_version: 'sker.check-report/v1', status: 'passed', bundle_sha256: 'a'.repeat(64), diff_tree_hash: 'b'.repeat(64), changed_line_count: 1,
+  findings: [{ rule_id: 'R-ESC', path: 'action/scripts/verify-pr.sh', start_line: 1, end_line: 1, track: 'semantic', severity: 'BLOCK', disposition: 'pending_semantic', message: 'Human escalation required', alternatives: [] }],
+  analysis: { complete: true, unsupported_paths: [], warnings: [] },
+};
+const credential = {
+  schema_version: 'sker.agent-credential/v1', bundle_sha256: report.bundle_sha256, diff_tree_hash: report.diff_tree_hash, consult_trace: [],
+  semantic_verdicts: [{ rule_id: 'R-ESC', state: 'escalate', declaration: 'Needs human approval' }], issuer: 'local_agent', created_at: '2026-11-30T10:00:00Z', credential_blake3: 'c'.repeat(64),
+};
+const cases = [
+  { name: 'self-approval', login: 'author', id: 1, permission: 'maintain', commentSha: currentSha, count: 0, block: true },
+  { name: 'insufficient-permission', login: 'reviewer', id: 2, permission: 'read', codeowners: null, commentSha: currentSha, count: 0, block: true },
+  { name: 'stale-head-after-force-push', login: 'reviewer', id: 2, permission: 'write', commentSha: staleSha, count: 0, block: true },
+  { name: 'valid-non-author-write', login: 'reviewer', id: 2, permission: 'write', commentSha: currentSha, count: 1, approvalPermission: 'write', block: false },
+  { name: 'valid-codeowner-path', login: 'reviewer', id: 2, permission: 'read', codeowners: 'action/** @reviewer\n', commentSha: currentSha, count: 1, approvalPermission: 'codeowner', block: false },
+  { name: 'codeowner-unrelated-path', login: 'reviewer', id: 2, permission: 'read', codeowners: 'crates/** @reviewer\n', commentSha: currentSha, count: 0, block: true },
+  { name: 'ambiguous-command', login: 'reviewer', id: 2, permission: 'write', body: '/sker approve-escalate R-ESC please', commentSha: currentSha, count: 0, block: true },
+];
+for (const testCase of cases) {
+  const directory = path.join(suite, testCase.name);
+  fs.mkdirSync(directory, { recursive: true });
+  const reportPath = path.join(directory, 'report.json');
+  const credentialPath = path.join(directory, 'credential.json');
+  const eventPath = path.join(directory, 'event.json');
+  const fixturePath = path.join(directory, 'gh.json');
+  const adjudicationsPath = path.join(directory, 'adjudications.json');
+  const contextPath = path.join(directory, 'context.json');
+  const outputPath = path.join(directory, 'outputs');
+  const createdAt = '2026-11-30T10:00:00Z';
+  const comment = { id: 100, body: testCase.body || '/sker approve-escalate R-ESC', user: { id: testCase.id, login: testCase.login, type: 'User' }, created_at: createdAt };
+  fs.writeFileSync(reportPath, JSON.stringify(report));
+  fs.writeFileSync(credentialPath, JSON.stringify(credential));
+  fs.writeFileSync(eventPath, JSON.stringify({ pull_request: { number: 12, head: { sha: currentSha }, user: { id: 1, login: 'author' } } }));
+  fs.writeFileSync(fixturePath, JSON.stringify({
+    pr: { number: 12, head: { sha: currentSha }, base: { sha: baseSha }, user: { id: 1, login: 'author' } },
+    comments: [comment],
+    timeline: [{ id: comment.id, event: 'commented', commit_id: testCase.commentSha, user: { id: testCase.id }, body: comment.body, created_at: createdAt }],
+    permission: testCase.permission,
+    codeowners: testCase.codeowners === undefined ? null : testCase.codeowners,
+  }));
+  const env = {
+    ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: 'fake', GITHUB_REPOSITORY: 'owner/repo', GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: outputPath,
+    INPUT_REPORT_FILE: reportPath, INPUT_SKER_PATH: mockSker, SKER_BIN: mockSker, INPUT_CREDENTIAL_FILE: credentialPath,
+    SKER_ADJUDICATIONS_FILE: adjudicationsPath, SKER_PR_CONTEXT_FILE: contextPath, SKER_ACTOR: 'agent', SKER_EXIT_CODE: '0', RUNNER_TEMP: directory, MOCK_GH_FIXTURE: fixturePath,
+  };
+  const parsed = spawnSync('bash', [path.join(root, 'scripts/adjudicate.sh')], { env, encoding: 'utf8' });
+  assert.equal(parsed.status, 0, `${testCase.name}: adjudicate failed\n${parsed.stderr}`);
+  const adjudications = JSON.parse(fs.readFileSync(adjudicationsPath, 'utf8'));
+  assert.equal(adjudications.length, testCase.count, `${testCase.name}: unexpected adjudication count`);
+  const context = JSON.parse(fs.readFileSync(contextPath, 'utf8'));
+  assert.deepEqual(context, { pr_number: 12, head_sha: currentSha, author_login: 'author', repository: 'owner/repo' });
+  if (testCase.count) {
+    assert.equal(adjudications[0].approver_permission, testCase.approvalPermission);
+    assert.equal(adjudications[0].head_sha, currentSha);
+    assert.equal(adjudications[0].approver_login, testCase.login);
+  }
+  const verified = spawnSync('bash', [path.join(root, 'scripts/verify-pr.sh')], { env, encoding: 'utf8' });
+  assert.equal(testCase.block ? verified.status !== 0 : verified.status === 0, true, `${testCase.name}: unexpected gate result\n${verified.stdout}\n${verified.stderr}`);
+  console.log(`Adjudication scenario passed: ${testCase.name}`);
+}
+NODE
+
+echo "Action syntax, gate matrix, and escalation adjudication scenarios passed."

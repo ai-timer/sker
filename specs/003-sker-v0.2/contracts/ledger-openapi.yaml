@@ -1,0 +1,654 @@
+openapi: 3.1.0
+info:
+  title: Sker Governance Ledger API
+  version: 1.1.0
+  description: Optional asynchronous endpoint for sanitized Sker governance events, read-only aggregate health metrics, and (v0.2.1) human sampling review of Agent declarations. Core consult, check, and CI do not depend on this service. v1.1 is backward compatible with v1.0; new fields are optional and new paths are additive.
+servers:
+  - url: https://{ledger-host}
+    variables:
+      ledger-host:
+        default: ledger.example.invalid
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      summary: Internal application and database readiness probe
+      description: Used by container orchestration. Returns healthy only when the application can reach its configured PostgreSQL 16+ database. This endpoint exposes no event or rule data.
+      security: []
+      responses:
+        '200':
+          description: Application is ready and database connectivity is confirmed.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, database]
+                properties:
+                  status:
+                    const: ready
+                  database:
+                    const: connected
+        '503':
+          description: Application is not ready or PostgreSQL is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /api/v1/events:
+    post:
+      operationId: ingestEvents
+      summary: Ingest sanitized governance events
+      description: Accepts events asynchronously. event_id is idempotent; duplicates are acknowledged without being counted twice. Request bodies must not contain source code, prompts, secrets, or personal identity. v1.1 adds event types human_sample, governance_sync, adjudication; reviewer identity for human samples travels only in the dedicated /human-samples endpoint, never in generic events.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventBatch'
+      responses:
+        '202':
+          description: Events accepted or already ingested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBatchReceipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          description: Request exceeds the configured batch/body limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: Event schema or privacy validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/human-samples:
+    post:
+      operationId: ingestHumanSamples
+      summary: Ingest human sampling review results (v0.2.1, US10)
+      description: Accepts human reviewer verdicts (agree / false_comply) on Agent comply / not_triggered_in_logic declarations. sample_id is idempotent. A re-review of the same (credential_blake3, rule_id, reviewer) supersedes the prior sample auditable history is kept and metrics use the latest effective sample without inflating counts. Reviewer identity and a valid claim reference are required; false_comply requires an evidence reference. Samples are governance signals only and never mutate rules or credentials.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HumanSampleBatch'
+      responses:
+        '202':
+          description: Samples accepted, duplicated, or superseded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSampleReceipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          description: Missing reviewer identity, unknown claim reference, or invalid verdict/evidence.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/metrics/human-sampling:
+    get:
+      operationId: getHumanSamplingMetrics
+      summary: Read true human-sampled mismatch rate and agreement metrics (v0.2.1, US10)
+      description: Metrics computed exclusively from real human samples, displayed separately from the Agent self-declared declaration_mismatch_rate. Zero samples render as no_data (value null), never 0%. Includes Cohen's kappa between Agent declaration and human verdict.
+      parameters:
+        - name: window
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [7d, 30d, 90d, custom]
+            default: 30d
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: rule_id
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      responses:
+        '200':
+          description: Human sampling metrics with explicit window, numerator, denominator, and sample count.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSamplingMetrics'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/metrics/overview:
+    get:
+      operationId: getMetricsOverview
+      summary: Read aggregate metrics overview
+      parameters:
+        - name: window
+          in: query
+          required: false
+          description: Reporting window. Custom windows use both from and to.
+          schema:
+            type: string
+            enum: [7d, 30d, 90d, custom]
+            default: 30d
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Metrics with explicit window, numerator, denominator, sample count, and freshness.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricsOverview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/rules/health:
+    get:
+      operationId: getRulesHealth
+      summary: Read rule health and lifecycle notices
+      description: v1.1 adds optional governance-sync fields (consecutive_noisy_windows, review_by, days_since_last_hit, activated_at) consumed by `sker governance sync`. A rule active for fewer than 180 days is never reported suspected_dead; insufficient data is distinct from zero hits.
+      parameters:
+        - name: window
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [7d, 30d, 90d]
+            default: 7d
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/HealthStatus'
+          style: form
+          explode: true
+      responses:
+        '200':
+          description: Rule health notices; notices never mutate or deactivate rules.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleHealthResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque deployment token
+  responses:
+    BadRequest:
+      description: Invalid request or query parameters.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    Unauthorized:
+      description: Missing or invalid deployment credential.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    RateLimited:
+      description: Client is sending events above the configured rate.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    Unavailable:
+      description: Ledger is unavailable; callers must not block local work or CI decisions.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+  schemas:
+    EventBatch:
+      type: object
+      additionalProperties: false
+      required: [schema_version, events]
+      properties:
+        schema_version:
+          const: sker.ledger-events/v1
+        events:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/GovernanceEvent'
+    GovernanceEvent:
+      type: object
+      additionalProperties: false
+      required: [event_id, occurred_at, event_type, bundle_sha256]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        occurred_at:
+          type: string
+          format: date-time
+        event_type:
+          type: string
+          enum: [consult, search, check, attest, proposal, ci_gate, replay, compile, human_sample, governance_sync, adjudication]
+        rule_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        bundle_sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        track:
+          type: string
+          enum: [deterministic, semantic]
+        state:
+          type: string
+          enum: [comply, not_triggered_in_logic, exempt, escalate]
+        counters:
+          type: object
+          additionalProperties: false
+          properties:
+            consult_count:
+              type: integer
+              minimum: 0
+            match_count:
+              type: integer
+              minimum: 0
+            changed_line_count:
+              type: integer
+              minimum: 0
+            duration_ms:
+              type: number
+              minimum: 0
+        labels:
+          type: object
+          description: Allowlisted non-identifying dimensions only; arbitrary user strings are not accepted.
+          additionalProperties: false
+          properties:
+            repository_class:
+              type: string
+              enum: [service, library, infra, monorepo, unknown]
+            language:
+              type: string
+              enum: [go, python, typescript, yaml, infra, rust, sql, dockerfile, hcl, java, mixed, unknown]
+            outcome:
+              type: string
+              enum: [pass, block, warn, no_data, mismatch, escalate]
+        lifecycles:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleLifecycleSnapshot'
+    RuleLifecycleSnapshot:
+      type: object
+      additionalProperties: false
+      required: [rule_id]
+      properties:
+        rule_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        kind:
+          type: string
+          enum: [ordinary, incident_hotfix]
+        cooldown_hours:
+          type: integer
+          minimum: 0
+        hotfix_expires_at:
+          type: string
+          format: date-time
+        review_by:
+          type: string
+          format: date
+          description: UTC calendar date (YYYY-MM-DD), never an RFC3339 timestamp. The rule is overdue from 00:00 UTC the day after review_by, matching CalendarDate::is_overdue_at.
+    EventBatchReceipt:
+      type: object
+      additionalProperties: false
+      required: [status, accepted_event_ids, duplicate_event_ids]
+      properties:
+        status:
+          const: accepted
+        accepted_event_ids:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+        duplicate_event_ids:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+    HumanSampleBatch:
+      type: object
+      additionalProperties: false
+      required: [schema_version, samples]
+      properties:
+        schema_version:
+          const: sker.human-samples/v1
+        samples:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/HumanSample'
+    HumanSample:
+      type: object
+      additionalProperties: false
+      required: [sample_id, reviewer, credential_blake3, rule_id, claimed_state, verdict, reviewed_at]
+      properties:
+        sample_id:
+          type: string
+          format: uuid
+        reviewer:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Human reviewer platform identity; required, never anonymous.
+        credential_blake3:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: Binding to the reviewed Agent credential.
+        rule_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        claimed_state:
+          type: string
+          enum: [comply, not_triggered_in_logic]
+        verdict:
+          type: string
+          enum: [agree, false_comply]
+        evidence_ref:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Required when verdict is false_comply; a locatable evidence reference (path/line/comment URL), not source code content.
+        reviewed_at:
+          type: string
+          format: date-time
+      allOf:
+        - if:
+            properties:
+              verdict:
+                const: false_comply
+            required: [verdict]
+          then:
+            required: [evidence_ref]
+    HumanSampleReceipt:
+      type: object
+      additionalProperties: false
+      required: [status, accepted_sample_ids, duplicate_sample_ids, superseded_sample_ids]
+      properties:
+        status:
+          const: accepted
+        accepted_sample_ids:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+        duplicate_sample_ids:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+        superseded_sample_ids:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+    HumanSamplingMetrics:
+      type: object
+      additionalProperties: false
+      required: [window, generated_at, mismatch_rate, cohens_kappa, sample_count, agreement_count, false_comply_count]
+      properties:
+        window:
+          $ref: '#/components/schemas/MetricWindow'
+        generated_at:
+          type: string
+          format: date-time
+        mismatch_rate:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: false_comply / effective samples. null means no_data (zero samples), never 0%.
+        cohens_kappa:
+          type: [number, 'null']
+          minimum: -1
+          maximum: 1
+          description: Cohen's kappa between Agent declaration and human verdict; null when undefined (zero samples or zero expected-variance denominator).
+        sample_count:
+          type: integer
+          minimum: 0
+        agreement_count:
+          type: integer
+          minimum: 0
+        false_comply_count:
+          type: integer
+          minimum: 0
+        freshness:
+          type: string
+          enum: [fresh, delayed, stale, unavailable]
+    MetricsOverview:
+      type: object
+      additionalProperties: false
+      required: [window, generated_at, metrics]
+      properties:
+        window:
+          $ref: '#/components/schemas/MetricWindow'
+        generated_at:
+          type: string
+          format: date-time
+        metrics:
+          type: array
+          minItems: 7
+          maxItems: 7
+          items:
+            $ref: '#/components/schemas/MetricValue'
+    MetricWindow:
+      type: object
+      additionalProperties: false
+      required: [from, to, label]
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        label:
+          type: string
+    MetricValue:
+      type: object
+      additionalProperties: false
+      required: [key, value, numerator, denominator, sample_count, freshness]
+      properties:
+        key:
+          type: string
+          enum: [consult_citation_rate, warning_precision, local_coverage, merge_escape_rate, rework_cost_ratio, declaration_mismatch_rate, rule_age_distribution]
+        value:
+          type: [number, 'null']
+          description: Scalar value for scalar metrics; null means no data (including a zero denominator) or a distribution metric represented by distribution. Never encode no data as zero.
+        numerator:
+          type: number
+          minimum: 0
+        denominator:
+          type: number
+          minimum: 0
+        sample_count:
+          type: integer
+          minimum: 0
+        unit:
+          type: string
+          enum: [ratio, percent, count, days, distribution]
+        freshness:
+          type: string
+          enum: [fresh, delayed, stale, unavailable]
+        distribution:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [bucket, rule_count]
+            properties:
+              bucket:
+                type: string
+                enum: [0_30_days, 31_90_days, 91_180_days, over_180_days, unknown]
+              rule_count:
+                type: integer
+                minimum: 0
+      allOf:
+        - if:
+            properties:
+              key:
+                const: rule_age_distribution
+            required: [key]
+          then:
+            required: [distribution]
+            properties:
+              unit:
+                const: distribution
+              value:
+                type: 'null'
+        - if:
+            properties:
+              key:
+                const: rule_age_distribution
+            required: [key]
+          else:
+            properties:
+              distribution:
+                maxItems: 0
+    HealthStatus:
+      type: string
+      enum: [suspected_dead, noisy, lifecycle_expiring, lifecycle_expired]
+      description: suspected_dead means no rule hit for 180 days (only for rules active >= 180 days); noisy means weekly SNR exceeds 70%; lifecycle states follow the rule's ordinary cooldown or hotfix expiry.
+    RuleHealthResponse:
+      type: object
+      additionalProperties: false
+      required: [window, generated_at, notices]
+      properties:
+        window:
+          $ref: '#/components/schemas/MetricWindow'
+        generated_at:
+          type: string
+          format: date-time
+        notices:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleHealthNotice'
+    RuleHealthNotice:
+      type: object
+      additionalProperties: false
+      required: [rule_id, status, sample_count, first_detected_at, message]
+      properties:
+        rule_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        status:
+          $ref: '#/components/schemas/HealthStatus'
+        sample_count:
+          type: integer
+          minimum: 0
+        noise_rate:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+        last_hit_at:
+          type: [string, 'null']
+          format: date-time
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+        first_detected_at:
+          type: string
+          format: date-time
+        message:
+          type: string
+          minLength: 1
+        action:
+          type: string
+          enum: [review, renew, none]
+          default: review
+        consecutive_noisy_windows:
+          type: integer
+          minimum: 0
+          description: v1.1 governance-sync input; consecutive statistical windows with SNR > 70%. Default trigger threshold is 2 (configurable).
+        review_by:
+          type: [string, 'null']
+          format: date
+          description: v1.1 governance-sync input; the rule's reviewBy deadline from rule_lifecycles as a UTC calendar date (YYYY-MM-DD). Overdue from 00:00 UTC the day after review_by, matching CalendarDate::is_overdue_at.
+        days_since_last_hit:
+          type: [integer, 'null']
+          minimum: 0
+          description: v1.1 governance-sync input; null when the rule has never hit (distinguish from zero via activated_at).
+        activated_at:
+          type: [string, 'null']
+          format: date-time
+          description: v1.1 governance-sync input; rules active < 180 days are never suspected_dead.
+    ApiError:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string

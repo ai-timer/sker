@@ -36,6 +36,8 @@ pgdata/
 !.vscode/settings.json
 *.swp
 *.swo
+*.tmp
+Thumbs.db
 *~
 .qoder/settings.local.json
 

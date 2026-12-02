@@ -147,12 +147,17 @@ sker baseline <COMMAND> [--repo <REPO>]
 ---
 
 ### 10. `sker mcp`
-启动遵循 Model Context Protocol (MCP) 规范的标准服务（stdio 传输）。
+启动遵循 Model Context Protocol (MCP) 规范的服务，默认使用 stdio 传输。
 
 ```bash
 sker mcp [--repo <REPO>]
+sker mcp --repo <REPO> --http 127.0.0.1:8765
 ```
-- 向 Claude Code、Codex、Antigravity 等客户端暴露 `sker_consult`, `sker_search`, `sker_attest`, `sker_propose` 等工具。
+
+- stdio 模式暴露 `sker_consult`、`sker_search`、`sker_capture`、`sker_attest`、`sker_propose`。
+- `--http <ADDR>`: 启用 Streamable HTTP，仅暴露 `sker_consult`、`sker_search`、`sker_capture_preview`；`sker_attest`、`sker_propose`、`sker_capture` 等写工具返回 HTTP 405。
+- HTTP 令牌优先从 `SKER_MCP_HTTP_TOKEN` 读取，也可用 `--token <TOKEN>` 显式传入；不要将令牌写入仓库配置或文档。非 loopback 监听必须提供令牌。
+- `--allowed-hosts <HOSTS>`: 追加允许的 Host；监听未指定地址（如 `0.0.0.0` / `::`）时必须至少提供一个值。
 
 ---
 
@@ -160,10 +165,13 @@ sker mcp [--repo <REPO>]
 在 Agent 执行工具调用或保存代码时执行的本地拦截器。
 
 ```bash
-sker hook [--repo <REPO>] [--hard-block]
+sker hook [--repo <REPO>] [--event pre-tool-use|post-tool-use] [EVENT] [--hard-block] [--budget-ms <MS>]
 ```
+- 默认事件为 `pre-tool-use`；也可将 `pre-tool-use` 或 `post-tool-use` 作为位置参数传入。
+- `post-tool-use`: 对单个变更文件执行确定性微检，30 ms 看门狗超时或解析不支持时显式返回降级结果。
 - `--hard-block`: 命中硬性 `BLOCK` 规则时返回非零状态码阻断写入。
-- 在交互终端直接运行时会先向 `stderr` 打印等待提示（正常由 Agent Hook 管道喂入 PreToolUse JSON；可手动粘贴 JSON 后按 Ctrl+D 结束输入），`stdout` JSON 输出协议不变。
+- `--budget-ms <MS>`: `post-tool-use` 微检看门狗预算（毫秒），默认 `30`，透传给 `MicroCheckRequest.budget_ms`。仅供 Debug 构建下的功能集成测试放宽预算以抵御共享 CI 虚拟机抖动；生产 Hook 不应调高，30 ms SLA 仍由 Release 基准严格守卫。
+- 在交互终端直接运行时会先向 `stderr` 打印等待提示（正常由 Agent Hook 管道喂入 JSON；可手动粘贴 JSON 后按 Ctrl+D 结束输入），`stdout` JSON 输出协议不变。
 
 ---
 
@@ -189,7 +197,82 @@ sker replay [OPTIONS] <FROM> <TO>
 
 ---
 
-## 三、配置文件结构速查
+## 三、v0.2 新增命令
+
+### 1. `sker sync`
+按 `.sker.yaml` 的 `extends` 拉取并校验远端 Playbook 归档，更新 `.sker.lock` 与内容寻址缓存。
+
+```bash
+sker sync [--repo <REPO>]
+```
+- 使用 rustls 校验证书与主机名；本地测试可通过 `SKER_TLS_CA_FILE` 显式添加 PEM 根证书，不能关闭校验。
+- 远端令牌只从配置中 `token_env` 指定的环境变量读取。
+- 已锁定且缓存完整的源在断网时仍可由 `compile` 使用；显式 `sync` 在远端不可用时失败。
+
+### 2. `sker cache prune`
+删除未被任何 lock 引用的远端归档缓存目录。
+
+```bash
+sker cache [--repo <REPO>] prune
+```
+- 默认缓存根为 `~/.sker/cache/playbooks`；`SKER_CACHE_DIR` 会覆盖其父目录。
+
+### 3. `sker capture`
+从单个源文件与变更意图确定性地生成候选规则及正反例夹具。
+
+```bash
+sker capture --repo <REPO> --source <PATH> [--before <REV> --after <REV>] [OPTIONS]
+```
+- `--dry-run`: 只输出预览，不写提案。
+- 持久化模式只创建 `.sker/proposals/` 下的 `pending` 提案，不修改当前生效 bundle。
+- `--message <INTENT>`: 自然语言规则意图；未传 `--source` 时可通过 `--before` / `--after` 捕获 Git diff。
+- 可选元数据：`--language`、`--expected forbid|require`、`--domain`、`--title`、`--synonyms`。
+
+### 4. `sker rule template`
+列出或导入内嵌规则包；四套包为 `sql`、`dockerfile`、`hcl`、`java`。
+
+```bash
+sker rule template list
+sker rule template import <sql|dockerfile|hcl|java> [--repo <REPO>] [--conflict skip|rename]
+```
+- `--on-conflict` 是 `--conflict` 的别名。
+- 导入时执行正反例夹具校验；同 ID 规则默认跳过，不静默覆盖。
+
+### 5. `sker model`
+管理可选的本地向量模型。
+
+```bash
+sker model status
+sker model download [MODEL] [--url <URL>]
+```
+- 默认模型为 `minishlab/potion-multilingual-128M`；权重与 tokenizer 按发布固定 SHA-256 校验。
+- 缺失模型时 `consult` / `search` 使用 Tantivy BM25；损坏权重被隔离为 `model.safetensors.corrupt`，不影响词法检索。
+- 模型目录可通过 `SKER_MODEL_DIR` 隔离。
+
+### 6. `sker governance sync`
+从 Ledger 健康指标生成规则降级/归档候选，并以 `(rule_id, action)` 保持幂等。
+
+```bash
+sker governance sync --repo <REPO> [--ledger-url <URL>] [--playbook-repo <PATH>] [--dry-run]
+```
+- 已有开放候选 PR 会被更新，不重复创建；Agent 永不自动合并。
+- Ledger 地址默认读取 `SKER_LEDGER_URL`；令牌读取 `LEDGER_BEARER_TOKEN` 或 `SKER_LEDGER_TOKEN`。
+- `--dry-run` 只报告候选，不写 journal、不创建或更新 PR。
+
+### 7. `sker verify-credential --adjudications`
+校验 Agent 凭据与人工升级裁决。
+
+```bash
+sker verify-credential [--credential <PATH>] [--report <PATH>] [--adjudications <JSON_OR_@PATH>] [--pr-context <JSON_OR_@PATH>]
+```
+- 默认凭据为 `.sker/credential.json`，默认报告为 `sker-check-report.json`。
+- 裁决审批人不能是 PR 作者。
+- 权限仅接受 `write`、`maintain`、`codeowner`。
+- `head_sha` 必须是与当前 PR 完全一致的 40 位小写十六进制提交哈希。
+
+---
+
+## 四、配置文件结构速查
 
 ### 1. 根目录工程配置 `.sker.yaml` (`schema_version: sker.config/v1`)
 ```yaml
@@ -207,11 +290,15 @@ agents:            # 旧键 hosts / integrations 在反序列化时仍兼容
   - name: inhouse-bot        # 自定义声明项
     rules_file: .inhouse/rules.md
     mcp_file: .inhouse/mcp.json
-telemetry:
-  endpoint: "https://ledger.internal.example.com/api/v1/events"
-  token: "your-token"
+extends:
+  - path: ./playbook
+  - url: "https://example.com/team-playbook.tar.gz"
+    source_id: team-playbook
+    token_env: SKER_REMOTE_TOKEN
 rules: []
 ```
+
+凭据不得写入 YAML：Ledger 地址使用 `SKER_LEDGER_URL`，令牌使用 `LEDGER_BEARER_TOKEN` 或 `SKER_LEDGER_TOKEN` 环境变量；HTTP MCP 令牌使用 `SKER_MCP_HTTP_TOKEN`。
 
 内置预设与落盘位置：
 

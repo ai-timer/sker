@@ -81,9 +81,20 @@ sker mcp
 | 工具名称 | 参数 | 职责描述 |
 | :--- | :--- | :--- |
 | `sker_consult` | `intent` (string), `paths` (array) | **方案规划前调用**：根据意图与目标文件路径，按需检出相关架构红线与替代方案 |
-| `sker_search` | `query` (string) | **离线词法搜索**：通过 Tantivy 离线检索规则库 |
+| `sker_search` | `query` (string) | **离线词法搜索**：通过 Tantivy 离线检索规则库；可选模型启用时保留词法召回 |
+| `sker_capture` | 源文件与变更意图 | **候选规则捕获**：确定性生成正反例夹具与待审提案 |
 | `sker_attest` | `semantic_verdicts` (object) | **合规凭据签发**：对高危语义规则提供声明，生成绑定的防篡改凭据 |
 | `sker_propose` | `entry_yaml` (string), `rationale` (string) | **新规约提案**：由 Agent 提议将刚踩过的新坑沉淀为待审条目 |
+
+### Streamable HTTP 只读共享模式
+
+```bash
+# 由 CI 或 secret manager 注入，勿写入文件
+: "${SKER_MCP_HTTP_TOKEN:?set SKER_MCP_HTTP_TOKEN before starting HTTP MCP}"
+sker mcp --repo . --http 127.0.0.1:8765
+```
+
+HTTP 模式仅暴露 `sker_consult`、`sker_search`、`sker_capture_preview`；`sker_capture`、`sker_attest`、`sker_propose` 等写工具由服务端拦截并返回 HTTP 405。非 loopback 地址必须提供令牌；监听未指定地址（如 `0.0.0.0` / `::`）时还必须通过 `--allowed-hosts` 至少指定一个允许的 Host。令牌只从环境变量或启动参数注入，不写入 `.mcp.json`、`.sker.yaml` 或文档。
 
 ### 客户端接入配置示例
 
@@ -149,12 +160,14 @@ args = ["mcp"]
 当 Agent 尝试通过工具直接写入违规代码时，可在 Tool Use 前后挂载 `sker hook` 进行即时拦截：
 
 ```bash
-# 检查当前工作区，如存在硬性 BLOCK 违规直接退出
-sker hook
-
-# 硬阻断模式（返回非零退出码）
+# 写入前检查（默认事件）
 sker hook --hard-block
+
+# 写入后单文件微检；超时或不支持解析时显式降级
+sker hook --event post-tool-use
 ```
+
+`post-tool-use` 读取宿主 Hook JSON 中的单个文件路径与内容，仅运行作用域匹配的确定性规则，避免全仓扫描；Release 基准以 1000 次检查的 P95 ≤ 30 ms 为预算。只读工具与 `sker_*` 工具会快速豁免。
 
 在 Claude Code 中可将其配置为 Tool Call 拦截器，一旦生成的文件命中了确定性 `BLOCK` 规则，Hook 会在写入前向 Agent 吐出清晰的错误及建议替换方案，迫使 Agent 自动进行重试修复。
 

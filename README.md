@@ -19,7 +19,7 @@
 | 🤖 **[Agent 深度集成 (Agent Integration)](docs/agent-integration.md)** | Codex / Claude Code / Antigravity / Cursor / CodeBuddy 声明式接入、MCP 工具与 Hook 拦截 |
 | 🛡️ **[CI 权威重算与审计 (CI & Audit)](docs/ci-and-audit.md)** | GitHub Composite Action、SARIF 报告与人机混合判定模型 |
 | 📊 **[Ledger 遥测与治理 (Ledger & Telemetry)](docs/ledger-and-telemetry.md)** | **可选组件**：GHCR 镜像一键部署监控大盘、CLI/CI 遥测端到端上报、7 项核心指标与 SNR 噪音率治理 |
-| 📖 **[CLI 完整命令参考 (CLI Reference)](docs/cli-reference.md)** | 全部 13 个 CLI 子命令语法、Flags 参数、配置文件 Schema 及退出码速查 |
+| 📖 **[CLI 完整命令参考 (CLI Reference)](docs/cli-reference.md)** | CLI 语法、Flags 参数、远端同步、HTTP MCP、Hook 与裁决配置参考 |
 
 ---
 
@@ -37,7 +37,7 @@ flowchart LR
     D --> E["L4: 遥测与治理<br/>Sker Ledger SNR 监控"]
 ```
 
-- **纯 Rust 零 C 依赖**：无 `openssl-sys`、无 `libgit2`，跨 macOS、Linux 与 Windows 原生秒级运行；
+- **Rust 安全依赖约束**：不引入 `git2`、`openssl-sys`、`onig_sys`、`zstd-sys` 或 C++ 版 `esaxx-rs`；tree-sitter 与 ring 为既有解析/TLS 基线，跨 macOS、Linux 与 Windows 原生运行；
 - **离线优先 (Offline-First)**：本地编译、语法分析与检索全程离线，零外部网络依赖；
 - **存量债务安全基线 (Baseline)**：采用语法 AST 节点与规范化片段锚定，行号位移不失效；
 - **绝对权威中心**：CI 独立检出全量重算，拒绝盲信本地声明，支持双人签批防规则投毒。
@@ -48,12 +48,20 @@ flowchart LR
 
 ### 方式一：官方一键安装（推荐，macOS & Linux）
 ```bash
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.1.1-preview/sker-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.2.0/sker-installer.sh | sh
 ```
 
 ### 方式二：Homebrew (macOS)
 ```bash
 brew install ai-timer/tap/sker
+```
+
+> 上述安装地址对应当前已发布的 `v0.2.0`，包含远端同步、capture、预设包、混合检索、HTTP MCP、PostToolUse 与治理功能；详见 [CHANGELOG.md](CHANGELOG.md)。
+
+### v0.2 源码构建
+```bash
+cargo build --release -p sker
+./target/release/sker --version
 ```
 
 ---
@@ -110,7 +118,7 @@ jobs:
           fetch-depth: 0 # 拉取完整 Git 历史
 
       - name: Run Sker CI Check
-        uses: ai-timer/sker/action@v0.1.1-preview
+        uses: ai-timer/sker/action@v0.2.0
         with:
           sker-path: sker
           sarif-file: sker-results.sarif
@@ -129,7 +137,7 @@ jobs:
 ```bash
 cd apps/sker-ledger
 cp .env.example .env        # 编辑设置 LEDGER_BEARER_TOKEN
-docker compose up -d        # 默认拉取 ghcr.io/ai-timer/sker-ledger:v0.1.1-preview
+docker compose up -d        # 默认拉取 ghcr.io/ai-timer/sker-ledger:v0.2.0
 # 治理看板: http://localhost:8080/dashboard
 ```
 

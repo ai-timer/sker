@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Sker MCP: Model Context Protocol server for AI coding agents"
-homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
@@ -13,11 +12,10 @@ sker-retriever = { path = "../sker-retriever" }
 rmcp.workspace = true
 schemars.workspace = true
 tokio.workspace = true
+axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 rkyv.workspace = true
-globset.workspace = true
 serde_yaml_ng.workspace = true

@@ -1,7 +1,48 @@
-use sker_schema::{AgentConfig, RuleBundle};
-use std::{collections::BTreeMap, fs, path::Path};
+use sker_schema::{
+    AgentConfig, MAX_L1_GUIDANCE_TOKENS, RuleBundle, count_guidance_tokens, normalize_repo_path,
+};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 const START: &str = "<!-- sker:managed:start -->";
 const END: &str = "<!-- sker:managed:end -->";
+
+fn normalize_projection_path(relative: &str) -> std::io::Result<String> {
+    normalize_repo_path(relative)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string()))
+}
+
+fn projection_path(root: &Path, relative: &str) -> std::io::Result<PathBuf> {
+    let normalized = normalize_projection_path(relative)?;
+    let target = root.join(&normalized);
+    let canonical_root = fs::canonicalize(root)?;
+    let mut current = root.to_path_buf();
+    for component in Path::new(&normalized).components() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("projection path contains a symlink: {}", current.display()),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(target),
+            Err(error) => return Err(error),
+        }
+    }
+    let canonical_target = fs::canonicalize(&target)?;
+    if !canonical_target.starts_with(&canonical_root) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("projection path escapes repository root: {relative}"),
+        ));
+    }
+    Ok(target)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Projection {
     pub agents_md: String,
@@ -27,9 +68,6 @@ fn managed_block(bundle: &RuleBundle) -> String {
     lines.push(END.into());
     lines.join("\n")
 }
-fn token_count(text: &str) -> usize {
-    text.split_whitespace().count()
-}
 fn replace_managed(existing: &str, block: &str) -> String {
     if let (Some(start), Some(end)) = (existing.find(START), existing.find(END))
         && end >= start
@@ -48,10 +86,12 @@ pub fn project_guidance(
     root: impl AsRef<Path>,
 ) -> Result<Projection, std::io::Error> {
     let block = managed_block(bundle);
-    assert!(
-        token_count(&block) <= 300,
-        "managed guidance exceeds 300 tokens"
-    );
+    if count_guidance_tokens(&block) > MAX_L1_GUIDANCE_TOKENS {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("managed guidance exceeds {MAX_L1_GUIDANCE_TOKENS} tokens"),
+        ));
+    }
     let root = root.as_ref();
     let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap_or_default();
     let claude = fs::read_to_string(root.join("CLAUDE.md")).unwrap_or_default();
@@ -67,15 +107,13 @@ pub fn project_guidance(
     let skills = groups
         .into_iter()
         .map(|(domain, content)| {
-            (
-                format!(
-                    ".agents/skills/sker-{}/SKILL.md",
-                    domain.replace(['/', '.', '_'], "-")
-                ),
-                content.join("\n"),
-            )
+            let relative = normalize_projection_path(&format!(
+                ".agents/skills/sker-{}/SKILL.md",
+                domain.replace(['/', '.', '_'], "-")
+            ))?;
+            Ok((relative, content.join("\n")))
         })
-        .collect();
+        .collect::<Result<BTreeMap<String, String>, std::io::Error>>()?;
     Ok(Projection {
         agents_md,
         claude_md,
@@ -104,10 +142,14 @@ pub fn write_projections(
         }
     }
 
+    let targets: Vec<_> = targets
+        .iter()
+        .map(|relative| Ok((relative.clone(), projection_path(root, relative)?)))
+        .collect::<Result<_, std::io::Error>>()?;
+
     let mut agents_md = String::new();
     let mut claude_md = fs::read_to_string(root.join("CLAUDE.md")).unwrap_or_default();
-    for rel in &targets {
-        let path = root.join(rel);
+    for (rel, path) in targets {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -129,8 +171,17 @@ pub fn write_projections(
         .collect();
 
     for skills_dir_rel in [".agents/skills", ".agent/skills"] {
-        let dir = root.join(skills_dir_rel);
-        if dir.is_dir()
+        let dir = projection_path(root, skills_dir_rel)?;
+        let Ok(metadata) = fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("skills directory contains a symlink: {}", dir.display()),
+            ));
+        }
+        if metadata.is_dir()
             && let Ok(entries) = fs::read_dir(&dir)
         {
             for entry in entries.flatten() {
@@ -140,7 +191,7 @@ pub fn write_projections(
                 {
                     // Strictly clean up sker-* directories not in active set, leave other tools like speckit-* intact
                     if name.starts_with("sker-") && !active_skill_dirs.contains(name) {
-                        let _ = fs::remove_dir_all(&path);
+                        fs::remove_dir_all(&path)?;
                     }
                 }
             }
@@ -148,7 +199,7 @@ pub fn write_projections(
     }
 
     for (relative, content) in &projection.skills {
-        let path = root.join(relative);
+        let path = projection_path(root, relative)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -186,7 +237,6 @@ mod tests {
                 },
                 signals: vec![],
                 detector: None,
-                ast_rule: None,
                 detector_content: None,
                 exemptions: vec![],
                 overrides: vec![],
@@ -213,10 +263,97 @@ mod tests {
             sources: vec![],
             rules,
             metadata: BundleMetadata {
-                created_at: "2026-11-21T00:00:00Z".into(),
+                created_at: "2026-11-21T00:00:00Z".parse().unwrap(),
                 compiler_version: "test".into(),
             },
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_projections_rejects_symlinked_output_ancestors() {
+        use std::os::unix::fs::symlink;
+
+        let unique_id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!(
+            "sker-test-proj-symlinks-{}-{unique_id}",
+            std::process::id()
+        ));
+        let repo = temp.join("repo");
+        let outside = temp.join("outside");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, repo.join(".custom")).unwrap();
+        let bundle = make_test_bundle(&["safe-domain"]);
+        let agents = [sker_schema::AgentConfig::Custom(
+            sker_schema::CustomAgentConfig {
+                name: "custom".into(),
+                rules_file: ".custom/rules.md".into(),
+                mcp_file: None,
+            },
+        )];
+
+        let error = write_projections(&bundle, &repo, &agents).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(!outside.join("rules.md").exists());
+        assert!(!repo.join("AGENTS.md").exists());
+
+        let outside_skills = outside.join("skills");
+        fs::create_dir_all(outside_skills.join("sker-obsolete")).unwrap();
+        fs::write(outside_skills.join("sker-obsolete/SKILL.md"), "untouched").unwrap();
+        fs::create_dir_all(repo.join(".agents")).unwrap();
+        symlink(&outside_skills, repo.join(".agents/skills")).unwrap();
+        assert!(write_projections(&bundle, &repo, &[]).is_err());
+        assert_eq!(
+            fs::read_to_string(outside_skills.join("sker-obsolete/SKILL.md")).unwrap(),
+            "untouched"
+        );
+        let _ = fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn write_projections_rejects_escaping_custom_rule_paths_before_writing() {
+        let unique_id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!(
+            "sker-test-proj-paths-{}-{unique_id}",
+            std::process::id()
+        ));
+        let repo = temp.join("repo");
+        let outside = temp.join("escaped.md");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(&outside, "untouched").unwrap();
+        let bundle = make_test_bundle(&["safe-domain"]);
+
+        for rules_file in [outside.display().to_string(), "../escaped.md".into()] {
+            let agents = [sker_schema::AgentConfig::Custom(
+                sker_schema::CustomAgentConfig {
+                    name: "custom".into(),
+                    rules_file,
+                    mcp_file: None,
+                },
+            )];
+            let error = write_projections(&bundle, &repo, &agents).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "untouched");
+            assert!(!repo.join("AGENTS.md").exists());
+        }
+
+        let agents = [sker_schema::AgentConfig::Custom(
+            sker_schema::CustomAgentConfig {
+                name: "custom".into(),
+                rules_file: ".custom/rules.md".into(),
+                mcp_file: None,
+            },
+        )];
+        write_projections(&bundle, &repo, &agents).unwrap();
+        assert!(repo.join(".custom/rules.md").exists());
+        let _ = fs::remove_dir_all(temp);
     }
 
     #[test]

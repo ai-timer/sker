@@ -1,8 +1,8 @@
 use sker_retriever::{IntentRetriever, TantivyRetriever};
 use sker_schema::{
     BundleMetadata, ConsultMetadata, ConsultQuery, EntryFixture, EntryScope, FixturePolarity,
-    FixtureTrigger, Language, Lifecycle, LifecycleKind, RuleBundle, RuleEntry, RuleSeverity,
-    RuleSignal, RuleTrack, SearchQuery, compute_bundle_sha256,
+    FixtureTrigger, Language, Lifecycle, LifecycleKind, RepoPath, RuleBundle, RuleEntry,
+    RuleSeverity, RuleSignal, RuleTrack, SearchQuery, compute_bundle_sha256,
 };
 use std::time::{Duration, Instant};
 
@@ -77,11 +77,11 @@ fn make_500_rules() -> Vec<RuleEntry> {
                 languages: vec![lang],
                 description: format!("Signal for rule {i}"),
                 pattern,
+                engine: None,
                 detector: None,
-                ast_rule: None,
             }],
             detector: None,
-            ast_rule: None,
+
             detector_content: None,
             exemptions: vec![],
             overrides: vec![],
@@ -141,7 +141,7 @@ fn main() {
         sources,
         rules,
         metadata: BundleMetadata {
-            created_at: "2026-01-01T00:00:00Z".into(),
+            created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
             compiler_version: "bench".into(),
         },
     };
@@ -165,7 +165,7 @@ fn main() {
 
     let consult_query = ConsultQuery {
         intent: "database connection security and credentials".into(),
-        paths: vec!["services/database/client.go".into()],
+        paths: vec![RepoPath::new("services/database/client.go").unwrap()],
         limit: Some(10),
         minimum_score: None,
     };

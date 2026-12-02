@@ -1,7 +1,8 @@
 use sker_schema::{
     AnalysisError, AnalysisRequest, AnalysisSummary, BundleCompiler, CheckFinding, CheckReport,
     CheckStatus, CompileError, CompileRequest, ConsultQuery, ConsultResponse, DiffAnalyzer,
-    FindingDisposition, IntentRetriever, RetrievalError, RuleBundle, SearchQuery, SearchResponse,
+    FindingDisposition, IntentRetriever, RepoPath, RetrievalError, RuleBundle, SearchQuery,
+    SearchResponse,
 };
 
 #[path = "../../../specs/002-sker-release-preview/contracts/crate-traits.rs"]
@@ -118,7 +119,7 @@ fn crate_root_exports_match_shared_trait_contract() {
     let _: Box<dyn frozen_contract::IntentRetriever> = Box::new(Retriever);
     let _ = ConsultQuery {
         intent: "intent".into(),
-        paths: vec!["src/lib.rs".into()],
+        paths: vec![RepoPath::new("src/lib.rs").unwrap()],
         limit: Some(5),
         minimum_score: Some(0.1),
     };

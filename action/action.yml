@@ -38,8 +38,8 @@ runs:
       shell: bash
       run: |
         if ! command -v sker >/dev/null 2>&1; then
-          echo "Sker CLI not found on PATH, installing v0.1.1-preview..."
-          curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.1.1-preview/sker-installer.sh | sh
+          echo "Sker CLI not found on PATH, installing v0.2.0..."
+          curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.2.0/sker-installer.sh | sh
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
         fi
     - name: Classify PR
@@ -60,6 +60,16 @@ runs:
         INPUT_REPORT_FILE: ${{ inputs.report-file }}
       run: bash "${{ github.action_path }}/scripts/run-check.sh"
       continue-on-error: true
+    - name: Verify escalation adjudications
+      id: adjudications
+      if: always() && github.event_name == 'pull_request' && steps.classify.outputs.actor == 'agent'
+      shell: bash
+      env:
+        INPUT_REPORT_FILE: ${{ inputs.report-file }}
+        GH_TOKEN: ${{ github.token }}
+        GITHUB_EVENT_PATH: ${{ github.event_path }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+      run: bash "${{ github.action_path }}/scripts/adjudicate.sh"
     - name: Validate Agent credential and gate
       if: always()
       shell: bash
@@ -67,6 +77,8 @@ runs:
         INPUT_SKER_PATH: ${{ inputs.sker-path }}
         INPUT_CREDENTIAL_FILE: ${{ inputs.credential-file }}
         INPUT_REPORT_FILE: ${{ inputs.report-file }}
+        SKER_ADJUDICATIONS_FILE: ${{ steps.adjudications.outputs.adjudications_file }}
+        SKER_PR_CONTEXT_FILE: ${{ steps.adjudications.outputs.pr_context_file }}
         SKER_EXIT_CODE: ${{ steps.sker-check.outputs.exit_code }}
         SKER_ACTOR: ${{ steps.classify.outputs.actor }}
       run: bash "${{ github.action_path }}/scripts/verify-pr.sh"

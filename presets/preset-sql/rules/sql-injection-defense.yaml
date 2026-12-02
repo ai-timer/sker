@@ -1,0 +1,37 @@
+schema_version: sker.entry/v1
+rule_id: sql.injection-defense
+version: 1.0.0
+title: Prevent raw string concatenation and classic SQL injection patterns
+domain: security.injection
+description: Disallow concatenated strings forming OR 1=1 or dangerous payload fragments in queries.
+rationale: Dynamic string concatenation without parameterization leads to SQL injection vulnerabilities.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.sql"
+signals:
+  - signal_id: sql-injection-pattern
+    languages: [sql]
+    description: Dangerous SQL injection tautology fragment detected
+    pattern: "' OR '1'='1"
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: injection-positive
+    polarity: positive
+    path: presets/preset-sql/fixtures/injection_pos.sql
+    expected: trigger
+  - fixture_id: injection-negative
+    polarity: negative
+    path: presets/preset-sql/fixtures/injection_neg.sql
+    expected: no_trigger
+compliant_alternatives:
+  - "Use parameterized prepared statements or bound query parameters"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["sql injection", "string concat query", "sqli"]
+  keywords: ["sql", "injection", "parameterized"]
+tags: ["sql", "deterministic", "security"]

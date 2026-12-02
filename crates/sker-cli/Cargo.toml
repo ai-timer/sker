@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Sker CLI: offline-first architectural rule engine and agent gate"
-homepage.workspace = true
+readme = "../../README.md"
+homepage = "https://github.com/ai-timer/sker"
 repository.workspace = true
 
 [lib]
@@ -28,4 +29,13 @@ serde_json.workspace = true
 serde_yaml_ng.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
+axum.workspace = true
+rmcp.workspace = true
 ureq = { version = "3.5.2", features = ["json"] }
+
+[dev-dependencies]
+flate2.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+sker-ledger = { path = "../../apps/sker-ledger" }
+tar.workspace = true

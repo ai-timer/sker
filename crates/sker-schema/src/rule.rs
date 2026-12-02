@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{CompileError, SchemaError};
+use crate::{CalendarDate, Timestamp};
 
 /// Descending sort key: literal path segments, literal characters, path depth,
 /// then inverse glob complexity. This makes exact and narrower scopes win.
@@ -36,10 +37,8 @@ pub struct RuleEntry {
     pub scope: EntryScope,
     #[serde(default)]
     pub signals: Vec<RuleSignal>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "ast_rule", skip_serializing_if = "Option::is_none")]
     pub detector: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ast_rule: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detector_content: Option<String>,
     pub exemptions: Vec<Exemption>,
@@ -91,16 +90,14 @@ impl RuleEntry {
                 "scope.include_paths must not be empty".into(),
             ));
         }
-        let has_detector =
-            self.detector.is_some() || self.ast_rule.is_some() || self.detector_content.is_some();
+        let has_detector = self.detector.is_some() || self.detector_content.is_some();
         if self.signals.is_empty() && !has_detector {
             return Err(SchemaError::InvalidEntry(
                 "signals or detector must not be empty".into(),
             ));
         }
         for signal in &self.signals {
-            let sig_has_detector =
-                has_detector || signal.detector.is_some() || signal.ast_rule.is_some();
+            let sig_has_detector = has_detector || signal.detector.is_some();
             if !identifier_is_valid(&signal.signal_id, 128)
                 || signal.languages.is_empty()
                 || signal.description.is_empty()
@@ -153,7 +150,6 @@ impl RuleEntry {
                 || exemption.reason.len() > 4_000
                 || exemption.approved_by.is_empty()
                 || exemption.approved_by.len() > 256
-                || !looks_like_datetime(&exemption.expires_at)
                 || has_duplicates(&exemption.paths)
             {
                 return Err(SchemaError::InvalidEntry(format!(
@@ -230,11 +226,7 @@ impl RuleEntry {
                 ));
             }
             LifecycleKind::IncidentHotfix
-                if self
-                    .lifecycle
-                    .hotfix_expires_at
-                    .as_deref()
-                    .is_none_or(str::is_empty)
+                if self.lifecycle.hotfix_expires_at.is_none()
                     || self.lifecycle.cooldown_hours.is_some() =>
             {
                 return Err(SchemaError::InvalidEntry(
@@ -242,14 +234,6 @@ impl RuleEntry {
                 ));
             }
             _ => {}
-        }
-        if let Some(ref r) = self.lifecycle.review_by {
-            let is_invalid = r.is_empty() || (!looks_like_datetime(r) && !looks_like_date(r));
-            if is_invalid {
-                return Err(SchemaError::InvalidEntry(
-                    "lifecycle.reviewBy must be a valid date or datetime".into(),
-                ));
-            }
         }
         for pattern in self
             .scope
@@ -276,28 +260,6 @@ fn has_duplicates<T: Ord>(values: &[T]) -> bool {
     let mut sorted: Vec<_> = values.iter().collect();
     sorted.sort();
     sorted.windows(2).any(|window| window[0] == window[1])
-}
-
-fn looks_like_datetime(value: &str) -> bool {
-    let separator = value.find('T').unwrap_or(value.len());
-    value.contains('T')
-        && (value.ends_with('Z')
-            || value
-                .char_indices()
-                .rev()
-                .find(|(index, character)| *index > separator && matches!(character, '+' | '-'))
-                .is_some())
-}
-
-fn looks_like_date(value: &str) -> bool {
-    let parts: Vec<&str> = value.split('-').collect();
-    parts.len() == 3
-        && parts[0].len() == 4
-        && parts[0].chars().all(|c| c.is_ascii_digit())
-        && parts[1].len() == 2
-        && parts[1].chars().all(|c| c.is_ascii_digit())
-        && parts[2].len() == 2
-        && parts[2].chars().all(|c| c.is_ascii_digit())
 }
 
 fn fixture_path_is_valid(path: &str) -> bool {
@@ -387,6 +349,10 @@ fn validate_repo_pattern(pattern: &str) -> Result<(), SchemaError> {
     Ok(())
 }
 
+pub fn repo_pattern_matches(pattern: &str, path: &str) -> bool {
+    glob_matches(pattern, path)
+}
+
 fn glob_matches(pattern: &str, path: &str) -> bool {
     let pattern_parts: Vec<_> = pattern.split('/').collect();
     let path_parts: Vec<_> = path.split('/').collect();
@@ -472,6 +438,15 @@ pub enum RuleTrack {
     Semantic,
 }
 
+impl RuleTrack {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Deterministic => "deterministic",
+            Self::Semantic => "semantic",
+        }
+    }
+}
+
 #[derive(
     Debug,
     Clone,
@@ -491,10 +466,10 @@ pub struct RuleSignal {
     pub description: String,
     #[serde(default)]
     pub pattern: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "ast_rule", skip_serializing_if = "Option::is_none")]
     pub detector: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ast_rule: Option<String>,
+    pub engine: Option<ParserEngine>,
 }
 
 #[derive(
@@ -521,7 +496,36 @@ pub enum Language {
     Infra,
     Rust,
     Any,
+    Sql,
+    Dockerfile,
+    Hcl,
+    Java,
 }
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum ParserEngine {
+    #[serde(rename = "ast-grep")]
+    AstGrep,
+    Regex,
+    Sqlparser,
+    #[serde(rename = "dockerfile-parser")]
+    DockerfileParser,
+}
+
+pub type EngineKind = ParserEngine;
 
 #[derive(
     Debug,
@@ -540,7 +544,7 @@ pub struct Exemption {
     pub exemption_id: String,
     pub paths: Vec<String>,
     pub reason: String,
-    pub expires_at: String,
+    pub expires_at: Timestamp,
     pub approved_by: String,
 }
 
@@ -736,9 +740,9 @@ pub struct Lifecycle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cooldown_hours: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hotfix_expires_at: Option<String>,
+    pub hotfix_expires_at: Option<Timestamp>,
     #[serde(default, rename = "reviewBy", skip_serializing_if = "Option::is_none")]
-    pub review_by: Option<String>,
+    pub review_by: Option<CalendarDate>,
 }
 
 #[derive(

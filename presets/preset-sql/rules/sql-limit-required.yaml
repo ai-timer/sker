@@ -1,0 +1,37 @@
+schema_version: sker.entry/v1
+rule_id: sql.limit-required
+version: 1.0.0
+title: Disallow unbounded SELECT * table scans
+domain: performance.query
+description: Avoid full table scans without pagination or row limit constraints.
+rationale: Full table scans on production tables cause memory exhaustion and database lock spikes.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.sql"
+signals:
+  - signal_id: sql-unbounded-select
+    languages: [sql]
+    description: Full table scan SELECT * FROM detected
+    pattern: "SELECT * FROM"
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: limit-positive
+    polarity: positive
+    path: presets/preset-sql/fixtures/limit_pos.sql
+    expected: trigger
+  - fixture_id: limit-negative
+    polarity: negative
+    path: presets/preset-sql/fixtures/limit_neg.sql
+    expected: no_trigger
+compliant_alternatives:
+  - "Select specific required columns and specify a LIMIT clause"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["unbounded query", "select star", "full table scan"]
+  keywords: ["sql", "performance", "limit"]
+tags: ["sql", "deterministic", "performance"]

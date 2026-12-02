@@ -65,3 +65,88 @@ pub enum SchemaError {
     #[error("invalid Entry: {0}")]
     InvalidEntry(String),
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SyncError {
+    #[error("source is offline or unreachable")]
+    Offline,
+    #[error("authentication failed for source {source_id}")]
+    AuthFailed { source_id: String },
+    #[error("archive integrity mismatch: expected {expected}, got {actual}")]
+    ArchiveIntegrity { expected: String, actual: String },
+    #[error("lock mismatch: expected {expected}, got {actual}")]
+    LockMismatch { expected: String, actual: String },
+    #[error("cache I/O error: {detail}")]
+    CacheIo { detail: String },
+    #[error("unsupported source form: {detail}")]
+    UnsupportedSourceForm { detail: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum CaptureError {
+    #[error("unsupported language: {language}")]
+    UnsupportedLanguage { language: String },
+    #[error("insufficient input: {detail}")]
+    InsufficientInput { detail: String },
+    #[error("not deterministic: {reason}")]
+    NotDeterministic { reason: String },
+    #[error("regression failed for rule {rule_id}, fixture {fixture_id}")]
+    RegressionFailed { rule_id: String, fixture_id: String },
+    #[error("schema invalid: {detail}")]
+    SchemaInvalid { detail: String },
+    #[error("capture I/O error: {detail}")]
+    Io { detail: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum PresetError {
+    #[error("unknown preset pack: {pack_id}")]
+    UnknownPack { pack_id: String },
+    #[error("conflict for rule {rule_id}")]
+    Conflict { rule_id: String },
+    #[error("fixture regression failed for rule {rule_id}")]
+    FixtureRegression { rule_id: String },
+    #[error("import I/O error: {detail}")]
+    ImportIo { detail: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum GovernanceError {
+    #[error("ledger unavailable: {detail}")]
+    LedgerUnavailable { detail: String },
+    #[error("platform API error: {detail}")]
+    PlatformApi { detail: String },
+    #[error("PR creation error: {detail}")]
+    PrCreation { detail: String },
+    #[error("insufficient data for rule {rule_id}")]
+    InsufficientData { rule_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum AdjudicationError {
+    #[error("self approval rejected for login {login}")]
+    SelfApproval { login: String },
+    #[error("insufficient permission for login {login}")]
+    InsufficientPermission { login: String },
+    #[error("stale head: expected {expected}, actual {actual}")]
+    StaleHead { expected: String, actual: String },
+    #[error("malformed command: {detail}")]
+    MalformedCommand { detail: String },
+    #[error("unknown rule {rule_id}")]
+    UnknownRule { rule_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum HumanSampleError {
+    #[error("missing reviewer")]
+    MissingReviewer,
+    #[error("unknown claim with credential {credential_blake3} and rule {rule_id}")]
+    UnknownClaim {
+        credential_blake3: String,
+        rule_id: String,
+    },
+    #[error("invalid verdict: {detail}")]
+    InvalidVerdict { detail: String },
+    #[error("duplicate superseded for sample {sample_id}")]
+    DuplicateSuperseded { sample_id: String },
+}

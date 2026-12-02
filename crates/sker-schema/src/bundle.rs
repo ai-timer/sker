@@ -1,8 +1,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::{fs, path::Path};
 
-use crate::{CompileError, RuleEntry};
+use crate::{CompileError, RuleEntry, Timestamp};
 
 pub trait BundleCompiler: Send + Sync {
     fn compile(&self, request: &CompileRequest) -> Result<RuleBundle, CompileError>;
@@ -103,7 +104,7 @@ pub struct CompileRequest {
 )]
 #[serde(deny_unknown_fields)]
 pub struct BundleMetadata {
-    pub created_at: String,
+    pub created_at: Timestamp,
     pub compiler_version: String,
 }
 
@@ -204,5 +205,50 @@ pub fn validate_bundle_archive(bytes: &[u8]) -> Result<RuleBundle, CompileError>
             detail: error.to_string(),
         })?;
     bundle.validate()?;
+    Ok(bundle)
+}
+
+pub fn load_verified_bundle(repo_root: &Path) -> Result<RuleBundle, CompileError> {
+    let path = repo_root.join(".sker/bundle.rkyv");
+    let bytes = fs::read(&path).map_err(|error| CompileError::BundleSerialization {
+        detail: format!("reading {}: {error}", path.display()),
+    })?;
+    let bundle = validate_bundle_archive(&bytes)?;
+    let expected = compute_bundle_sha256(&bundle.sources, &bundle.rules)?;
+    if bundle.bundle_sha256 != expected {
+        return Err(CompileError::BundleSerialization {
+            detail: format!(
+                "bundle SHA-256 mismatch: recorded {}, computed {expected}",
+                bundle.bundle_sha256
+            ),
+        });
+    }
+    let hash_path = repo_root.join(".sker/bundle.sha256");
+    let metadata =
+        fs::symlink_metadata(&hash_path).map_err(|error| CompileError::BundleSerialization {
+            detail: format!("checking {}: {error}", hash_path.display()),
+        })?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 128 {
+        return Err(CompileError::BundleSerialization {
+            detail: format!("invalid bundle hash file: {}", hash_path.display()),
+        });
+    }
+    let recorded =
+        fs::read_to_string(&hash_path).map_err(|error| CompileError::BundleSerialization {
+            detail: format!("reading {}: {error}", hash_path.display()),
+        })?;
+    let recorded = crate::HashDigest::new(recorded.trim().to_string()).map_err(|error| {
+        CompileError::BundleSerialization {
+            detail: format!("invalid bundle hash file {}: {error}", hash_path.display()),
+        }
+    })?;
+    if recorded.as_str() != expected {
+        return Err(CompileError::BundleSerialization {
+            detail: format!(
+                "bundle hash sidecar mismatch: recorded {}, computed {expected}",
+                recorded
+            ),
+        });
+    }
     Ok(bundle)
 }

@@ -1,3 +1,5 @@
+pub mod human_sampling;
+
 use sqlx::types::chrono::{DateTime, Utc};
 use std::time::Duration;
 

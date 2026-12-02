@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: Workspace Tests & Compliance
+  quality:
+    name: Quality & Supply Chain
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -23,28 +23,152 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: rustfmt
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Verify zero C-linked OpenSSL
-        run: |
-          if cargo tree -i openssl-sys >/dev/null 2>&1; then
-            echo "Error: openssl-sys found in dependency tree! Sker requires pure-Rust dependencies."
-            cargo tree -i openssl-sys
-            exit 1
-          fi
-          echo "Confirmed: zero C-linked openssl-sys in workspace."
-
       - name: Run Cargo Fmt Check
         run: cargo fmt --all -- --check
+
+      - name: Verify zero forbidden C dependencies
+        run: |
+          for dependency in openssl-sys git2 onig_sys zstd-sys; do
+            set +e
+            output="$(cargo tree -i "$dependency" 2>&1)"
+            status=$?
+            set -e
+            if [[ $status -eq 0 ]]; then
+              echo "Error: $dependency found in dependency tree! Sker requires pure-Rust dependencies."
+              printf '%s\n' "$output"
+              exit 1
+            fi
+            if [[ "$output" != *"did not match"* ]]; then
+              echo "Error: unable to audit $dependency."
+              printf '%s\n' "$output"
+              exit 1
+            fi
+            echo "Confirmed: zero $dependency in workspace."
+          done
+
+          set +e
+          esaxx_output="$(cargo tree -i esaxx-rs -f '{p} [{f}]' 2>&1)"
+          esaxx_status=$?
+          set -e
+          if [[ $esaxx_status -eq 0 ]]; then
+            if [[ "$esaxx_output" == *cpp* ]]; then
+              echo "Error: esaxx-rs cpp feature found in dependency tree!"
+              printf '%s\n' "$esaxx_output"
+              exit 1
+            fi
+            echo "Confirmed: esaxx-rs has no cpp feature."
+          elif [[ "$esaxx_output" == *"did not match"* ]]; then
+            echo "Confirmed: esaxx-rs is absent from workspace."
+          else
+            echo "Error: unable to audit esaxx-rs features."
+            printf '%s\n' "$esaxx_output"
+            exit 1
+          fi
+
+      - name: Install cargo-dist v0.34.0
+        run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh | sh
+
+      - name: Validate release configuration
+        run: dist plan
+
+  clippy:
+    name: Clippy & Benches
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
 
       - name: Run Cargo Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Compile Cargo Benchmarks
+        run: cargo bench --workspace --no-run
+
+  test:
+    name: Test Matrix (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
       - name: Run Cargo Tests
         run: cargo test --workspace
+
+  ledger-pg:
+    name: Ledger & PostgreSQL 16
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sker
+          POSTGRES_PASSWORD: sker_test_password
+          POSTGRES_DB: sker_ledger
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgres://sker:sker_test_password@localhost:5432/sker_ledger
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Ledger contract tests against PostgreSQL 16
+        run: cargo test -p sker-ledger --test ledger_contract --test ledger_v02_contracts
+
+  e2e:
+    name: Action, CLI Contract & Dogfooding
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
 
       - name: Run Action Tests
         run: bash action/scripts/test-action.sh
@@ -60,3 +184,31 @@ jobs:
 
       - name: Run Dogfooding Sker CI Check
         run: ./target/release/sker check --ci --sarif sker-results.sarif --json sker-check-report.json --repo .
+
+  compliance:
+    name: Workspace Tests & Compliance
+    runs-on: ubuntu-latest
+    needs: [quality, clippy, test, ledger-pg, e2e]
+    if: always()
+    steps:
+      - name: Require all upstream jobs to succeed
+        env:
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          CLIPPY_RESULT: ${{ needs.clippy.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          LEDGER_PG_RESULT: ${{ needs.ledger-pg.result }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+        run: |
+          failed=0
+          for job in QUALITY_RESULT CLIPPY_RESULT TEST_RESULT LEDGER_PG_RESULT E2E_RESULT; do
+            result="${!job}"
+            echo "$job=$result"
+            if [[ "$result" != "success" ]]; then
+              failed=1
+            fi
+          done
+          if [[ $failed -ne 0 ]]; then
+            echo "Error: one or more upstream jobs did not succeed."
+            exit 1
+          fi
+          echo "All upstream jobs succeeded."

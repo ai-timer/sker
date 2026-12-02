@@ -31,10 +31,10 @@ cd apps/sker-ledger
 # 1. 配置环境变量
 cp .env.example .env
 # 编辑 .env 设置高强度密钥
-export LEDGER_BEARER_TOKEN="your-secure-telemetry-token"
+: "${LEDGER_BEARER_TOKEN:?inject LEDGER_BEARER_TOKEN from a secret manager}"
 
-# 2. 启动 Postgres 与 Ledger 容器（默认镜像标签 v0.1.1-preview，
-#    可通过 SKER_LEDGER_VERSION 环境变量覆盖，如 export SKER_LEDGER_VERSION=v0.1.2）
+# 2. 启动 Postgres 与 Ledger 容器（默认镜像标签 v0.2.0，
+#    可通过 SKER_LEDGER_VERSION 环境变量覆盖，如 export SKER_LEDGER_VERSION=v0.2.0）
 docker compose up -d
 
 # 3. 验证就绪状态
@@ -69,7 +69,7 @@ bash scripts/verify-compose.sh
 
 ```bash
 export DATABASE_URL="postgres://user:password@pg-host:5432/sker_ledger"
-export LEDGER_BEARER_TOKEN="your-secure-telemetry-token"
+: "${LEDGER_BEARER_TOKEN:?inject LEDGER_BEARER_TOKEN from a secret manager}"
 export LISTEN_ADDR="0.0.0.0:8080"
 
 # 直接运行二进制
@@ -82,25 +82,22 @@ Ledger 启动时会自动应用内置的 SQL 迁移并初始化物化视图。
 
 ## 3. 端到端遥测接入配置
 
-### 3.1 客户端 CLI 配置 (`.sker.yaml`)
-在需要上报本地 `consult` 或 `check` 事件的业务仓库中，在根目录 `.sker.yaml` 中增加配置：
+### 3.1 客户端 CLI 配置（环境变量）
+在需要上报本地 `consult` 或 `check` 事件的业务仓或 CI 中注入环境变量：
 
-```yaml
-schema_version: sker.config/v1
-languages:
-  - rust
-  - python
-telemetry:
-  endpoint: "https://ledger.internal.your-company.com/api/v1/events"
-  token: "your-secure-telemetry-token"
+```bash
+export SKER_LEDGER_URL="https://ledger.internal.your-company.com"
+export LEDGER_BEARER_TOKEN="$SKER_LEDGER_TOKEN"
 ```
+
+令牌不得写入 `.sker.yaml`、lockfile、日志或文档。CLI 兼容从 `LEDGER_BEARER_TOKEN` 或 `SKER_LEDGER_TOKEN` 读取；未配置 Ledger 时本地核心工作流不受影响。
 
 ### 3.2 GitHub Actions CI 接入
 在 `.github/workflows/sker.yml` 中，将 Ledger 配置注入给 Composite Action：
 
 ```yaml
       - name: Run Sker Governance Gate
-        uses: ai-timer/sker/action@v0.1.1-preview
+        uses: ai-timer/sker/action@v0.2.0
         with:
           sker-path: sker
           sarif-file: sker-results.sarif
@@ -153,3 +150,25 @@ $$\text{Noise Rate} = \frac{\text{not\_triggered\_in\_logic} + \text{exempt}}{\t
   连续超过 **180 天**未曾发生任何触发命中的规则。该类规约通常对应早已下线的历史遗留系统或过时的编程习惯，系统建议直接归档下线。
 - **`lifecycle_expiring` / `lifecycle_expired`（规约到期与待复审提醒）**：
   用于支持突发故障修复（Hotfix）或架构重构期间的临时红线（通过 `hotfix_expires_at` 或 `cooldown_hours` 约束），以及常规规约的定期复审周期（通过 `reviewBy` 约束）。超期未复审或 hotfix 超期后看板自动打标并提示 `renew` 或 `review`。
+
+---
+
+## 6. 人审采样与一致性指标
+
+Ledger 接收 `POST /api/v1/human-samples` 的人工审计样本，并由 `GET /api/v1/metrics/human-sampling` 聚合：
+
+- `false_compliance_rate`：Agent 声称合规、但人工判定为不合规的样本占比；
+- `cohens_kappa`：Agent 声明与人工裁决的 Cohen's kappa；
+- 样本数为 0 时返回 `no_data` / `null`，不将缺失数据误报为 0%。
+
+```bash
+curl -X POST "$SKER_LEDGER_URL/api/v1/human-samples" \
+  -H "Authorization: Bearer $LEDGER_BEARER_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data @human-samples.json
+
+curl "$SKER_LEDGER_URL/api/v1/metrics/human-sampling" \
+  -H "Authorization: Bearer $LEDGER_BEARER_TOKEN"
+```
+
+`sker governance sync` 消费规则健康指标，通过稳定 journal 键更新既有候选 PR，绝不自动合并；人工升级裁决还必须通过非作者、`write`/`maintain`/`codeowner` 权限和当前 40 位 `head_sha` 绑定校验。

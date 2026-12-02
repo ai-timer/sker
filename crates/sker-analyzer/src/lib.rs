@@ -1,15 +1,20 @@
 //! Incremental, offline analysis of repository changes.
 
 mod baseline;
+pub mod capture;
 mod credential_verify;
 mod diff;
+pub mod lang;
+pub mod microcheck;
 mod replay;
 mod rules;
 mod sarif;
 mod signals;
 
 use sker_schema::{
-    AnalysisError, AnalysisRequest, CheckReport, CheckStatus, DiffAnalyzer, RuleBundle,
+    AnalysisError, AnalysisRequest, CaptureEngine, CaptureError, CaptureInput, CaptureReport,
+    CheckReport, CheckStatus, DiffAnalyzer, MicroCheckRequest, MicroCheckResult, MicroChecker,
+    RuleBundle,
 };
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -45,8 +50,38 @@ impl DiffAnalyzer for Analyzer {
     }
 }
 
+impl CaptureEngine for Analyzer {
+    fn capture(
+        &self,
+        bundle: &RuleBundle,
+        input: &CaptureInput,
+        repo_root: &std::path::Path,
+    ) -> Result<CaptureReport, CaptureError> {
+        capture::RuleCapturer.capture(bundle, input, repo_root)
+    }
+
+    fn capture_preview(
+        &self,
+        bundle: &RuleBundle,
+        input: &CaptureInput,
+    ) -> Result<CaptureReport, CaptureError> {
+        capture::RuleCapturer.capture_preview(bundle, input)
+    }
+}
+
+impl MicroChecker for Analyzer {
+    fn check_file(&self, bundle: &RuleBundle, request: &MicroCheckRequest) -> MicroCheckResult {
+        microcheck::FastMicroChecker.check_file(bundle, request)
+    }
+}
+
+pub use capture::RuleCapturer;
 pub use credential_verify::{CredentialError, verify_credential, verify_credential_with_context};
-pub use diff::{DiffResult, compute_diff, extract_diff, is_sker_internal_path};
+pub use diff::{
+    DiffResult, compute_diff, extract_diff, get_blob_at_rev, get_tracked_files,
+    get_workspace_changed_files, is_sker_internal_path, list_commits_in_range,
+};
+pub use microcheck::FastMicroChecker;
 pub use replay::{ReplayCommit, replay};
 pub use rules::generate_baseline;
 pub use sarif::{SARIF_VERSION, sarif_document};
@@ -81,11 +116,11 @@ mod tests {
                 languages: vec![Language::Go],
                 description: "log call".into(),
                 pattern: "fmt.Printf($FMT, $$$ARGS)".into(),
+                engine: None,
                 detector: None,
-                ast_rule: None,
             }],
             detector: None,
-            ast_rule: None,
+
             detector_content: None,
             exemptions,
             overrides: vec![],
@@ -127,7 +162,7 @@ mod tests {
             sources,
             rules,
             metadata: BundleMetadata {
-                created_at: "2026-01-01T00:00:00Z".into(),
+                created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
                 compiler_version: "test".into(),
             },
         }
@@ -148,7 +183,7 @@ mod tests {
                 modified_lines: vec![],
             }],
             baseline: vec![],
-            now: "2026-01-01T00:00:00Z".into(),
+            now: "2026-01-01T00:00:00Z".parse().unwrap(),
         }
     }
 
@@ -208,7 +243,7 @@ mod tests {
             exemption_id: "tests".into(),
             paths: vec!["**/*_test.go".into()],
             reason: "tests".into(),
-            expires_at: "2099-01-01T00:00:00Z".into(),
+            expires_at: "2099-01-01T00:00:00Z".parse().unwrap(),
             approved_by: "owner".into(),
         };
         let b = bundle(vec![rule(
@@ -308,20 +343,22 @@ mod tests {
     }
     #[test]
     fn verifier_rejects_tampered_blake3_credential() {
+        let bundle_hash = "b".repeat(64);
+        let diff_hash = "c".repeat(64);
         let mut c = AgentCredential {
             schema_version: "sker.credential/v1".into(),
-            bundle_sha256: "bundle".into(),
-            diff_tree_hash: "diff".into(),
+            bundle_sha256: HashDigest::new(bundle_hash.clone()).unwrap(),
+            diff_tree_hash: HashDigest::new(diff_hash.clone()).unwrap(),
             consult_trace: vec![],
             semantic_verdicts: vec![],
             issuer: CredentialIssuer::LocalCli,
-            created_at: "2026-01-01T00:00:00Z".into(),
-            credential_blake3: String::new(),
+            created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+            credential_blake3: HashDigest::new("0".repeat(64)).unwrap(),
         };
-        c.credential_blake3 = credential_blake3(&c).unwrap();
-        assert!(verify_credential(&c, "bundle", "diff", &[]).is_ok());
-        c.bundle_sha256 = "changed".into();
-        assert!(verify_credential(&c, "bundle", "diff", &[]).is_err());
+        c.credential_blake3 = HashDigest::new(credential_blake3(&c).unwrap()).unwrap();
+        assert!(verify_credential(&c, &bundle_hash, &diff_hash, &[]).is_ok());
+        c.bundle_sha256 = HashDigest::new("d".repeat(64)).unwrap();
+        assert!(verify_credential(&c, &bundle_hash, &diff_hash, &[]).is_err());
     }
     #[test]
     fn gix_reads_added_and_modified_lines_from_temporary_repository() {
@@ -387,5 +424,175 @@ mod tests {
         assert_eq!(diff[0].path, "sample.go");
         assert!(!diff[0].added_lines.is_empty());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn gix_workspace_diff_preserves_net_changes_and_exposes_repository_apis() {
+        use std::{
+            fs,
+            process::Command,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "sker-analyzer-worktree-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "user.name", "Analyzer Test"]);
+        git(&["config", "core.attributesfile", ""]);
+        fs::write(root.join("tracked.txt"), "base\n").unwrap();
+        fs::write(root.join("renamed.txt"), "rename me\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        fs::write(root.join("tracked.txt"), "head\n").unwrap();
+        git(&["add", "tracked.txt"]);
+        git(&["commit", "-qm", "head"]);
+        let head = git(&["rev-parse", "HEAD"]);
+
+        assert_eq!(
+            get_tracked_files(root.to_str().unwrap()).unwrap(),
+            vec!["renamed.txt".to_string(), "tracked.txt".to_string()]
+        );
+        assert_eq!(
+            get_blob_at_rev(root.to_str().unwrap(), &base, "tracked.txt")
+                .unwrap()
+                .unwrap()
+                .0,
+            b"base\n"
+        );
+        assert!(get_blob_at_rev(root.to_str().unwrap(), &base, "../escape").is_err());
+        assert_eq!(
+            list_commits_in_range(root.to_str().unwrap(), &base, &head).unwrap(),
+            vec![head.clone()]
+        );
+
+        fs::write(root.join("tracked.txt"), "staged\n").unwrap();
+        git(&["add", "tracked.txt"]);
+        fs::write(root.join("tracked.txt"), "head\n").unwrap();
+        assert!(
+            compute_diff(root.to_str().unwrap(), None, false)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+
+        git(&["mv", "renamed.txt", "moved.txt"]);
+        let diff = compute_diff(root.to_str().unwrap(), None, false).unwrap();
+        assert_eq!(
+            diff.entries
+                .iter()
+                .map(|entry| (entry.path.as_str(), entry.status))
+                .collect::<Vec<_>>(),
+            vec![
+                ("moved.txt", DiffStatus::Added),
+                ("renamed.txt", DiffStatus::Deleted),
+            ]
+        );
+
+        fs::write(root.join("untracked.txt"), "").unwrap();
+        let diff = compute_diff(root.to_str().unwrap(), None, false).unwrap();
+        let untracked = diff
+            .entries
+            .iter()
+            .find(|entry| entry.path == "untracked.txt")
+            .unwrap();
+        assert_eq!(untracked.status, DiffStatus::Added);
+        assert!(untracked.new_blob.is_empty());
+        assert_eq!(untracked.new_mode, Some(0o100644));
+
+        fs::remove_file(root.join("tracked.txt")).unwrap();
+        let diff = compute_diff(root.to_str().unwrap(), None, false).unwrap();
+        assert!(
+            diff.entries.iter().any(|entry| {
+                entry.path == "tracked.txt" && entry.status == DiffStatus::Deleted
+            })
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_diff_applies_eol_conversion_and_rejects_symlinked_parents() {
+        use std::{
+            fs,
+            os::unix::fs::symlink,
+            process::Command,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "sker-analyzer-confined-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let outside = std::env::temp_dir().join(format!(
+            "sker-analyzer-outside-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("nested")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "user.name", "Analyzer Test"]);
+        git(&["config", "core.attributesfile", ""]);
+        fs::write(root.join(".gitattributes"), "*.txt text\n").unwrap();
+        fs::write(root.join("nested/file.txt"), "one\ntwo\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+
+        fs::write(root.join("nested/file.txt"), b"one\r\ntwo\r\n").unwrap();
+        assert!(
+            compute_diff(root.to_str().unwrap(), None, false)
+                .unwrap()
+                .entries
+                .is_empty(),
+            "EOL-only worktree change must not produce a diff"
+        );
+
+        fs::write(outside.join("file.txt"), "outside\n").unwrap();
+        fs::remove_dir_all(root.join("nested")).unwrap();
+        symlink(&outside, root.join("nested")).unwrap();
+        let diff = compute_diff(root.to_str().unwrap(), None, false).unwrap();
+        let deleted = diff
+            .entries
+            .iter()
+            .find(|entry| entry.path == "nested/file.txt")
+            .expect("tracked file below symlinked directory must be deleted");
+        assert_eq!(deleted.status, DiffStatus::Deleted);
+        assert!(deleted.new_blob.is_empty());
+        assert!(
+            diff.entries
+                .iter()
+                .all(|entry| entry.new_blob != b"outside\n")
+        );
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
     }
 }

@@ -1,10 +1,18 @@
-//! Offline BM25 retrieval over an immutable rule bundle.
+//! Offline BM25 and hybrid vector retrieval over an immutable rule bundle.
+pub mod hybrid;
+pub mod model_store;
+pub mod vector;
+
 use globset::{Glob, GlobSet, GlobSetBuilder};
+pub use hybrid::reciprocal_rank_fusion;
+pub use model_store::LocalVectorModelStore;
 pub use sker_schema::IntentRetriever;
 use sker_schema::{
-    ConsultQuery, ConsultResponse, ConsultResultStatus, RetrievalError, RuleBundle, RuleEntry,
-    RuleMatch, SearchQuery, SearchResponse, SearchStatus, compute_bundle_sha256,
+    ConsultQuery, ConsultResponse, ConsultResultStatus, HashDigest, ModelStatus, RecallTrack,
+    RepoPath, RetrievalError, RetrievalMode, RuleBundle, RuleEntry, RuleId, RuleMatch, SearchQuery,
+    SearchResponse, SearchStatus, VectorModelStore, compute_bundle_sha256,
 };
+use std::sync::{Arc, Mutex};
 use tantivy::{
     Index, TantivyDocument,
     collector::TopDocs,
@@ -13,6 +21,7 @@ use tantivy::{
     schema::{STORED, Schema, TEXT, Value as TantivyValue},
     tokenizer::{Token, TokenStream, Tokenizer},
 };
+pub use vector::{EmbeddingWeights, VectorTokenizer, cosine_similarity, infer_vector};
 
 #[derive(Clone, Default)]
 pub struct CjkWordsTokenizer;
@@ -157,7 +166,8 @@ fn is_cjk(c: char) -> bool {
 }
 
 fn normalize_path(p: &str) -> String {
-    let mut s = p.trim();
+    let owned = p.trim().replace('\\', "/");
+    let mut s = owned.as_str();
     while let Some(stripped) = s.strip_prefix("./") {
         s = stripped;
     }
@@ -168,7 +178,7 @@ fn normalize_path(p: &str) -> String {
 }
 
 pub struct TantivyRetriever {
-    minimum_score: f64,
+    pub minimum_score: f64,
 }
 
 impl Default for TantivyRetriever {
@@ -190,7 +200,7 @@ impl TantivyRetriever {
         &self,
         bundle: &RuleBundle,
         query: &str,
-        paths: &[String],
+        paths: &[RepoPath],
         domains: &[String],
         limit: usize,
     ) -> Result<Vec<RuleMatch>, RetrievalError> {
@@ -208,11 +218,11 @@ impl TantivyRetriever {
             })
     }
 
-    fn retrieve(
+    pub fn retrieve(
         &self,
         bundle: &RuleBundle,
         query: &str,
-        paths: &[String],
+        paths: &[RepoPath],
         domains: &[String],
         limit: usize,
     ) -> Result<Vec<(usize, f64)>, RetrievalError> {
@@ -249,7 +259,9 @@ impl TantivyRetriever {
                 rule.tags.join(" ")
             );
             for scope in &rule.scope.include_paths {
-                writer.add_document(doc!(id=>i as u64, text=>expanded.clone(), domain=>rule.domain.clone(), path=>scope.clone())).map_err(|e| RetrievalError::IndexUnavailable { detail: e.to_string() })?;
+                writer
+                    .add_document(doc!(id=>i as u64, text=>expanded.clone(), domain=>rule.domain.clone(), path=>scope.clone()))
+                    .map_err(|e| RetrievalError::IndexUnavailable { detail: e.to_string() })?;
             }
         }
         writer
@@ -292,7 +304,8 @@ impl TantivyRetriever {
             .map_err(|e| RetrievalError::IndexCorrupt {
                 detail: e.to_string(),
             })?;
-        let normalized_paths: Vec<String> = paths.iter().map(|p| normalize_path(p)).collect();
+        let normalized_paths: Vec<String> =
+            paths.iter().map(|p| normalize_path(p.as_str())).collect();
         let mut ranked = std::collections::BTreeMap::<usize, f64>::new();
         for (score, address) in hits {
             let doc: TantivyDocument =
@@ -349,12 +362,13 @@ fn compile_paths(paths: &[String]) -> Result<Vec<GlobSet>, RetrievalError> {
     paths
         .iter()
         .map(|pattern| {
+            let normalized = normalize_path(pattern);
             let mut b = GlobSetBuilder::new();
-            let glob = Glob::new(pattern).map_err(|e| RetrievalError::InvalidQuery {
+            let glob = Glob::new(&normalized).map_err(|e| RetrievalError::InvalidQuery {
                 detail: e.to_string(),
             })?;
             b.add(glob);
-            if let Some(stripped) = pattern.strip_prefix("**/")
+            if let Some(stripped) = normalized.strip_prefix("**/")
                 && let Ok(fallback_glob) = Glob::new(stripped)
             {
                 b.add(fallback_glob);
@@ -365,21 +379,34 @@ fn compile_paths(paths: &[String]) -> Result<Vec<GlobSet>, RetrievalError> {
         })
         .collect()
 }
+
 fn as_match(rule: &RuleEntry, score: f64) -> RuleMatch {
     RuleMatch {
-        rule_id: rule.rule_id.clone(),
+        rule_id: RuleId::new(rule.rule_id.clone())
+            .expect("rule identity must satisfy RuleEntry validation"),
         title: rule.title.clone(),
         domain: rule.domain.clone(),
         severity: rule.severity,
         track: rule.track,
-        paths: rule.scope.include_paths.clone(),
+        paths: rule
+            .scope
+            .include_paths
+            .iter()
+            .map(|path| RepoPath::new(path).expect("rule scope must contain repository paths"))
+            .collect(),
         summary: rule.description.clone(),
         score,
+        recall_track: Some(RecallTrack::Lexical),
     }
 }
+
 fn checksum(bundle: &RuleBundle) -> String {
     compute_bundle_sha256(&bundle.sources, &bundle.rules)
         .unwrap_or_else(|_| bundle.bundle_sha256.clone())
+}
+
+fn bundle_digest(bundle: &RuleBundle) -> HashDigest {
+    HashDigest::new(checksum(bundle)).expect("computed bundle SHA-256 must be valid")
 }
 
 impl IntentRetriever for TantivyRetriever {
@@ -417,10 +444,12 @@ impl IntentRetriever for TantivyRetriever {
                 ConsultResultStatus::Matched
             },
             matches,
-            bundle_sha256: checksum(bundle),
+            bundle_sha256: bundle_digest(bundle),
             trace: None,
+            retrieval_mode: Some(RetrievalMode::Lexical),
         })
     }
+
     fn search(
         &self,
         bundle: &RuleBundle,
@@ -441,13 +470,12 @@ impl IntentRetriever for TantivyRetriever {
         )?;
         let rules: Vec<_> = ranked
             .into_iter()
-            .map(|matched| {
+            .filter_map(|matched| {
                 bundle
                     .rules
                     .iter()
-                    .find(|rule| rule.rule_id == matched.rule_id)
-                    .expect("retriever returns bundle rule IDs")
-                    .clone()
+                    .find(|rule| matched.rule_id.as_str() == rule.rule_id)
+                    .cloned()
             })
             .collect();
         Ok(SearchResponse {
@@ -457,7 +485,252 @@ impl IntentRetriever for TantivyRetriever {
                 SearchStatus::Matched
             },
             rules,
-            bundle_sha256: checksum(bundle),
+            bundle_sha256: bundle_digest(bundle),
+            retrieval_mode: Some(RetrievalMode::Lexical),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HybridRetriever: BM25 Lexical + Static Vector Dense Retrieval
+// ---------------------------------------------------------------------------
+
+struct LoadedVectorModel {
+    weights: EmbeddingWeights,
+    tokenizer: VectorTokenizer,
+}
+
+pub struct HybridRetriever {
+    pub lexical: TantivyRetriever,
+    pub store: Arc<LocalVectorModelStore>,
+    loaded: Mutex<Option<Arc<LoadedVectorModel>>>,
+}
+
+impl HybridRetriever {
+    pub fn new(lexical: TantivyRetriever, store: Arc<LocalVectorModelStore>) -> Self {
+        Self {
+            lexical,
+            store,
+            loaded: Mutex::new(None),
+        }
+    }
+
+    pub fn with_model(
+        lexical: TantivyRetriever,
+        store: Arc<LocalVectorModelStore>,
+        weights: EmbeddingWeights,
+        tokenizer: VectorTokenizer,
+    ) -> Self {
+        Self {
+            lexical,
+            store,
+            loaded: Mutex::new(Some(Arc::new(LoadedVectorModel { weights, tokenizer }))),
+        }
+    }
+
+    fn get_or_load_model(&self) -> Result<Option<Arc<LoadedVectorModel>>, RetrievalError> {
+        let mut guard = self
+            .loaded
+            .lock()
+            .map_err(|e| RetrievalError::IndexUnavailable {
+                detail: format!("model cache lock poisoned: {e}"),
+            })?;
+        if guard.is_some() {
+            return Ok(guard.clone());
+        }
+
+        match self.store.status() {
+            ModelStatus::NotDownloaded | ModelStatus::Corrupt => return Ok(None),
+            ModelStatus::Ready => {}
+        }
+
+        let weights_path = self.store.weights_path();
+        let tokenizer_path = self.store.tokenizer_path();
+
+        let weights_bytes =
+            std::fs::read(&weights_path).map_err(|e| RetrievalError::IndexUnavailable {
+                detail: format!("reading model weights {}: {e}", weights_path.display()),
+            })?;
+        let weights = EmbeddingWeights::from_safetensors_bytes(&weights_bytes).map_err(|e| {
+            RetrievalError::IndexCorrupt {
+                detail: format!("parsing model weights {}: {e}", weights_path.display()),
+            }
+        })?;
+        let tokenizer = VectorTokenizer::from_file(&tokenizer_path).map_err(|e| {
+            RetrievalError::IndexCorrupt {
+                detail: format!("loading tokenizer {}: {e}", tokenizer_path.display()),
+            }
+        })?;
+
+        let loaded = Arc::new(LoadedVectorModel { weights, tokenizer });
+        *guard = Some(loaded.clone());
+        Ok(Some(loaded))
+    }
+
+    fn retrieve_semantic(
+        &self,
+        bundle: &RuleBundle,
+        query_text: &str,
+        paths: &[RepoPath],
+        domains: &[String],
+        model: &LoadedVectorModel,
+    ) -> Vec<(usize, f64)> {
+        let Ok(query_vec) = infer_vector(query_text, &model.tokenizer, &model.weights) else {
+            return Vec::new();
+        };
+
+        let normalized_paths: Vec<String> =
+            paths.iter().map(|p| normalize_path(p.as_str())).collect();
+
+        let mut scored = Vec::new();
+        for (idx, rule) in bundle.rules.iter().enumerate() {
+            if !domains.is_empty() && !domains.iter().any(|d| d == &rule.domain) {
+                continue;
+            }
+            if !normalized_paths.is_empty() {
+                let Ok(scopes) = compile_paths(&rule.scope.include_paths) else {
+                    continue;
+                };
+                if !normalized_paths.iter().any(|p| {
+                    scopes
+                        .iter()
+                        .any(|glob| glob.is_match(p) || glob.is_match(format!("./{p}")))
+                }) {
+                    continue;
+                }
+            }
+
+            let rule_text = format!(
+                "{} {} {} {} {} {}",
+                rule.title,
+                rule.description,
+                rule.domain,
+                rule.consult.keywords.join(" "),
+                rule.consult.synonyms.join(" "),
+                rule.tags.join(" ")
+            );
+            if let Ok(rule_vec) = infer_vector(&rule_text, &model.tokenizer, &model.weights) {
+                let sim = cosine_similarity(&query_vec, &rule_vec) as f64;
+                if sim > 0.01 {
+                    scored.push((idx, sim));
+                }
+            }
+        }
+
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        scored
+    }
+}
+
+impl IntentRetriever for HybridRetriever {
+    fn consult(
+        &self,
+        bundle: &RuleBundle,
+        query: &ConsultQuery,
+    ) -> Result<ConsultResponse, RetrievalError> {
+        let Some(model) = self.get_or_load_model()? else {
+            // Model not ready: log one-time notice and gracefully fall back to lexical
+            self.store.maybe_warn_fallback();
+            return self.lexical.consult(bundle, query);
+        };
+
+        if query.intent.trim().is_empty() || query.paths.is_empty() {
+            return Err(RetrievalError::InvalidQuery {
+                detail: "intent and at least one path are required".into(),
+            });
+        }
+        sker_schema::validate_query_paths(&query.paths)?;
+
+        let limit = query.limit.unwrap_or(10);
+        let lexical_hits =
+            self.lexical
+                .retrieve(bundle, &query.intent, &query.paths, &[], limit)?;
+        let semantic_hits =
+            self.retrieve_semantic(bundle, &query.intent, &query.paths, &[], &model);
+
+        let matches = reciprocal_rank_fusion(
+            &lexical_hits,
+            &semantic_hits,
+            bundle,
+            limit,
+            hybrid::DEFAULT_RRF_K,
+        );
+
+        let threshold = query
+            .minimum_score
+            .unwrap_or(self.lexical.minimum_score)
+            .clamp(0.0, 1.0);
+
+        let filtered_matches: Vec<_> = matches
+            .into_iter()
+            .filter(|m| m.score >= threshold)
+            .collect();
+
+        Ok(ConsultResponse {
+            status: if filtered_matches.is_empty() {
+                ConsultResultStatus::NoMatch
+            } else {
+                ConsultResultStatus::Matched
+            },
+            matches: filtered_matches,
+            bundle_sha256: bundle_digest(bundle),
+            trace: None,
+            retrieval_mode: Some(RetrievalMode::Hybrid),
+        })
+    }
+
+    fn search(
+        &self,
+        bundle: &RuleBundle,
+        query: &SearchQuery,
+    ) -> Result<SearchResponse, RetrievalError> {
+        let Some(model) = self.get_or_load_model()? else {
+            self.store.maybe_warn_fallback();
+            return self.lexical.search(bundle, query);
+        };
+
+        if query.query.trim().is_empty() {
+            return Err(RetrievalError::InvalidQuery {
+                detail: "query must not be empty".into(),
+            });
+        }
+        sker_schema::validate_query_paths(&query.paths)?;
+
+        let limit = query.limit.unwrap_or(20);
+        let lexical_hits =
+            self.lexical
+                .retrieve(bundle, &query.query, &query.paths, &query.domains, limit)?;
+        let semantic_hits =
+            self.retrieve_semantic(bundle, &query.query, &query.paths, &query.domains, &model);
+
+        let matches = reciprocal_rank_fusion(
+            &lexical_hits,
+            &semantic_hits,
+            bundle,
+            limit,
+            hybrid::DEFAULT_RRF_K,
+        );
+
+        let rules: Vec<_> = matches
+            .into_iter()
+            .filter_map(|matched| {
+                bundle
+                    .rules
+                    .iter()
+                    .find(|rule| matched.rule_id.as_str() == rule.rule_id)
+                    .cloned()
+            })
+            .collect();
+
+        Ok(SearchResponse {
+            status: if rules.is_empty() {
+                SearchStatus::NoMatch
+            } else {
+                SearchStatus::Matched
+            },
+            rules,
+            bundle_sha256: bundle_digest(bundle),
+            retrieval_mode: Some(RetrievalMode::Hybrid),
         })
     }
 }

@@ -350,7 +350,7 @@ tags: [yaml, infra, semantic]
 #[test]
 fn federated_rules_and_lock_lifecycle_and_central_block_downgrade() {
     let repo = temp_repo();
-    let central = temp_repo();
+    let central = repo.join("central");
 
     let git = |args: &[&str], dir: &std::path::Path| {
         let out = Command::new("git")
@@ -421,11 +421,7 @@ tags: []
     .unwrap();
 
     // Setup repo extending central
-    let central_path_str = central.to_string_lossy().into_owned();
-    let repo_config = format!(
-        "schema_version: sker.config/v1\nextends:\n  - path: \"{}\"\n    kind: central_playbook\n    source_id: central-security\n",
-        central_path_str
-    );
+    let repo_config = "schema_version: sker.config/v1\nextends:\n  - path: central\n    kind: central_playbook\n    source_id: central-security\n".to_string();
     fs::write(repo.join(".sker.yaml"), repo_config).unwrap();
     fs::create_dir_all(repo.join(".sker/rules")).unwrap();
 

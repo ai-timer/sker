@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Sker Ledger: audit log and rule SNR telemetry server"
-homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
@@ -14,7 +13,6 @@ sqlx.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 anyhow.workspace = true
 
 # Ledger is distributed as a GHCR container image, not via cargo-dist installers.

@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{RuleSeverity, RuleTrack};
+use crate::{RuleSeverity, RuleTrack, Timestamp};
 
 /// BLAKE3 over a deterministic, path-sorted, length-prefixed diff encoding.
 /// The encoding binds paths, status, old/new modes, and old/new blob bytes.
@@ -48,7 +48,7 @@ pub struct AnalysisRequest {
     pub diff: Vec<DiffEntry>,
     #[serde(default)]
     pub baseline: Vec<BaselineItem>,
-    pub now: String,
+    pub now: Timestamp,
 }
 
 #[derive(

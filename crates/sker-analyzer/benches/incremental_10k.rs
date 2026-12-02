@@ -26,11 +26,11 @@ fn sample_rule() -> RuleEntry {
             languages: vec![Language::Go],
             description: "call to fmt.Printf".into(),
             pattern: "fmt.Printf($FMT, $$$ARGS)".into(),
+            engine: None,
             detector: None,
-            ast_rule: None,
         }],
         detector: None,
-        ast_rule: None,
+
         detector_content: None,
         exemptions: vec![],
         overrides: vec![],
@@ -106,7 +106,7 @@ fn main() {
         sources,
         rules,
         metadata: BundleMetadata {
-            created_at: "2026-01-01T00:00:00Z".into(),
+            created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
             compiler_version: "bench".into(),
         },
     };
@@ -129,7 +129,7 @@ fn main() {
         head_revision: "head".into(),
         diff: vec![diff_entry],
         baseline: vec![],
-        now: "2026-01-01T00:00:00Z".into(),
+        now: "2026-01-01T00:00:00Z".parse().unwrap(),
     };
 
     // Warm-up run

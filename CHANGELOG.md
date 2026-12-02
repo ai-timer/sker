@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.2.0] - 2026-11-30
+
+### Added
+- **Remote playbook federation**: HTTPS archive sync with rustls certificate and hostname verification, archive/content SHA-256 pinning, content-addressed cache, offline locked-cache compilation, and safe cache pruning.
+- **Deterministic rule capture**: structural proposal synthesis with generated positive/negative fixtures; preview is read-only and persisted capture creates a pending proposal only.
+- **Embedded preset packs**: SQL, Dockerfile, HCL, and Java rules available through `sker rule template list/import`.
+- **Optional hybrid retrieval**: release-pinned safetensors model and tokenizer SHA-256 validation, corruption quarantine, and Tantivy BM25 fallback when no model is installed.
+- **Streamable HTTP MCP**: token-authenticated read-only exposure of `sker_consult`, `sker_search`, and `sker_capture_preview`; mutation tools are rejected with HTTP 405.
+- **PostToolUse micro-check**: single-file deterministic checks with explicit degraded outcomes and a 30 ms P95 performance budget.
+- **Governance and human review**: idempotent governance PR updates, non-author/permission/current-`head_sha` adjudication binding, HumanSample ingestion, false-compliance rate, and Cohen's kappa metrics.
+- **Cross-platform release plan**: Linux musl (x86_64/aarch64), Windows x86_64 MSVC, and PowerShell installer targets.
+
+### Fixed
+- Fixture and detector paths now resolve relative to each loaded rule source, including remote cache roots and `--repo` compilation, instead of depending on the process working directory.
+- Local HTTPS test fixtures use a dedicated CA-signed localhost leaf without disabling certificate or hostname verification.
+- `review_by` / `reviewBy` is a strongly typed `CalendarDate` (`YYYY-MM-DD`, OpenAPI `format: date`) end to end: RFC3339 timestamps are rejected with HTTP 422 at ingestion, rule-health responses echo plain calendar dates, and the overdue boundary matches `CalendarDate::is_overdue_at` (a rule is overdue from 00:00 UTC the day after `review_by`, never on the review day itself) in both `sker-schema` and `rule_health.sql`.
+
+### Compatibility
+- Workspace, installer, GitHub Action, and Ledger image defaults are unified at `0.2.0` / `v0.2.0`.
+
 ## [0.1.1-preview] - 2026-11-22
 
 ### Changed

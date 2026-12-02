@@ -1,0 +1,38 @@
+schema_version: sker.entry/v1
+rule_id: dockerfile.no-latest-tag
+version: 1.0.0
+title: Disallow unpinned mutable latest tag in base images
+domain: reproducibility.supply-chain
+description: Base images must pin a specific semantic version tag or digest instead of :latest.
+rationale: Using :latest introduces non-deterministic builds and unintended breaking changes across deployments.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/Dockerfile*"
+    - "**/*.dockerfile"
+signals:
+  - signal_id: dockerfile-latest-tag
+    languages: [dockerfile]
+    description: Mutable :latest tag detected in FROM directive
+    pattern: ":latest"
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: latest-tag-positive
+    polarity: positive
+    path: presets/preset-dockerfile/fixtures/latest_tag_pos.dockerfile
+    expected: trigger
+  - fixture_id: latest-tag-negative
+    polarity: negative
+    path: presets/preset-dockerfile/fixtures/latest_tag_neg.dockerfile
+    expected: no_trigger
+compliant_alternatives:
+  - "Pin an explicit version tag or immutable sha256 digest"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["latest tag", "unpinned image", "docker mutable tag"]
+  keywords: ["dockerfile", "latest", "tag", "reproducibility"]
+tags: ["dockerfile", "deterministic", "supply-chain"]

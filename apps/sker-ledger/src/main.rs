@@ -68,15 +68,36 @@ async fn main() -> Result<()> {
             "0002_metric_views.sql",
             include_str!("../migrations/0002_metric_views.sql"),
         ),
+        (
+            "0003_human_samples.sql",
+            include_str!("../migrations/0003_human_samples.sql"),
+        ),
+        (
+            "0004_human_sample_views.sql",
+            include_str!("../migrations/0004_human_sample_views.sql"),
+        ),
+        (
+            "0005_expand_event_types.sql",
+            include_str!("../migrations/0005_expand_event_types.sql"),
+        ),
     ];
 
     for (name, migration) in migrations {
-        for statement in migration
-            .split(';')
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with("--"))
-        {
-            sqlx::raw_sql(statement)
+        for raw_statement in migration.split(';') {
+            // Drop leading comment/blank lines so a comment-prefixed statement
+            // (e.g. 0004) is not mistaken for a comment-only chunk and skipped.
+            let statement = raw_statement
+                .lines()
+                .skip_while(|line| {
+                    let trimmed = line.trim();
+                    trimmed.is_empty() || trimmed.starts_with("--")
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if statement.trim().is_empty() {
+                continue;
+            }
+            sqlx::raw_sql(&statement)
                 .execute(&pool)
                 .await
                 .with_context(|| format!("Migration error in statement from {name}"))?;

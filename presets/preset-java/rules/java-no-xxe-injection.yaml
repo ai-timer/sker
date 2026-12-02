@@ -1,0 +1,37 @@
+schema_version: sker.entry/v1
+rule_id: java.no-xxe-injection
+version: 1.0.0
+title: Prevent XML External Entity (XXE) injection in DocumentBuilderFactory
+domain: security.injection
+description: Insecure DocumentBuilderFactory initialization without disabling DOCTYPE declarations allows XXE.
+rationale: XML parsers that resolve external entities can expose internal files or trigger SSRF attacks.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.java"
+signals:
+  - signal_id: java-document-builder
+    languages: [java]
+    description: DocumentBuilderFactory.newInstance initialization detected
+    pattern: "DocumentBuilderFactory.newInstance()"
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: xxe-positive
+    polarity: positive
+    path: presets/preset-java/fixtures/xxe_pos.java
+    expected: trigger
+  - fixture_id: xxe-negative
+    polarity: negative
+    path: presets/preset-java/fixtures/xxe_neg.java
+    expected: no_trigger
+compliant_alternatives:
+  - "Configure dbf.setFeature(\"http://apache.org/xml/features/disallow-doctype-decl\", true)"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["xxe", "xml external entity", "documentbuilderfactory"]
+  keywords: ["java", "xml", "xxe", "injection"]
+tags: ["java", "deterministic", "security"]
