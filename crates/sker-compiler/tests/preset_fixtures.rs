@@ -6,9 +6,17 @@ use std::fs;
 fn test_all_preset_packs_pass_fixture_validation() {
     let catalog = EmbeddedPresetCatalog::new();
     let summaries = catalog.list();
-    assert_eq!(summaries.len(), 4);
+    assert_eq!(summaries.len(), 7);
 
-    let packs = ["sql", "dockerfile", "hcl", "java"];
+    let packs = [
+        "go",
+        "python",
+        "typescript",
+        "sql",
+        "dockerfile",
+        "hcl",
+        "java",
+    ];
     for pack_id in packs {
         let temp_dir = std::env::temp_dir().join(format!(
             "sker_validate_{}_{}",

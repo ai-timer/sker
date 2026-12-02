@@ -261,6 +261,12 @@ pub enum Command {
             help = "Install a pre-commit hook running sker check"
         )]
         git_hooks: bool,
+
+        #[arg(
+            long = "with-presets",
+            help = "Automatically import starter preset rules for detected languages"
+        )]
+        with_presets: bool,
     },
 
     #[command(about = "Manage embedded rule templates")]
@@ -397,9 +403,26 @@ pub enum TemplateCommand {
     #[command(about = "List embedded rule template packs")]
     List,
 
+    #[command(about = "Show rules, rationale, YAML, and fixtures for a template pack")]
+    Show {
+        #[arg(help = "Template pack id (go, python, typescript, java, sql, dockerfile, hcl)")]
+        pack: String,
+
+        #[arg(help = "Optional specific rule id to inspect")]
+        rule_id: Option<String>,
+
+        #[arg(long, help = "Include full YAML rule definitions")]
+        yaml: bool,
+
+        #[arg(long, help = "Include positive and negative fixture source code")]
+        fixtures: bool,
+    },
+
     #[command(about = "Import a rule template pack into the repository")]
     Import {
-        #[arg(help = "Template pack id (sql, dockerfile, hcl, java)")]
+        #[arg(
+            help = "Template pack id (go, python, typescript, java, sql, dockerfile, hcl, or 'all' with --from)"
+        )]
         pack: String,
 
         #[arg(
@@ -410,6 +433,25 @@ pub enum TemplateCommand {
             help = "How to handle an existing rule id"
         )]
         conflict: String,
+
+        #[arg(
+            long = "only",
+            value_delimiter = ',',
+            help = "Comma-separated rule IDs to import"
+        )]
+        only: Option<Vec<String>>,
+
+        #[arg(
+            long = "dry-run",
+            help = "Preview import without writing files to disk"
+        )]
+        dry_run: bool,
+
+        #[arg(
+            long = "from",
+            help = "Import from a local playbook directory or HTTPS/tar.gz archive"
+        )]
+        from: Option<String>,
     },
 }
 

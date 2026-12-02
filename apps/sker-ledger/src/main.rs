@@ -23,9 +23,15 @@ async fn main() -> Result<()> {
     println!("============================================================");
 
     let database_url = std::env::var("DATABASE_URL").context(
-        "DATABASE_URL environment variable is not set.\n\
-         Example: DATABASE_URL=postgres://sker:sker@localhost:5432/sker_ledger\n\
-         Please set it or copy apps/sker-ledger/.env.example to .env",
+        "DATABASE_URL environment variable is not set.\n\n\
+         Sker Ledger requires PostgreSQL 16+.\n\n\
+         Recommended (Docker Compose with bundled PostgreSQL 16):\n\
+           docker compose up -d\n\n\
+         Single-container run (connect to an external or host PostgreSQL 16+):\n\
+           docker run -d -p 8080:8080 \\\n\
+             -e DATABASE_URL=postgres://sker:sker@host.docker.internal:5432/sker_ledger \\\n\
+             -e LEDGER_BEARER_TOKEN=your-secret-token \\\n\
+             ghcr.io/ai-timer/sker-ledger:v0.2.1",
     )?;
 
     println!(

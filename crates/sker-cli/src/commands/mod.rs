@@ -134,7 +134,8 @@ pub async fn run(command: Command) -> Result<()> {
             repo,
             agents,
             git_hooks,
-        } => init::run(&repo, &agents, git_hooks),
+            with_presets,
+        } => init::run(&repo, &agents, git_hooks, with_presets),
         Command::Agent { operation, repo } => match operation {
             crate::AgentCommand::List => agent::list(&repo),
             crate::AgentCommand::Add {
@@ -204,6 +205,25 @@ pub use support::{atomic_json, bundle, find_repo, load_baseline};
 fn run_template(repo: &std::path::Path, operation: crate::TemplateCommand) -> Result<()> {
     match operation {
         crate::TemplateCommand::List => preset::list(),
-        crate::TemplateCommand::Import { pack, conflict } => preset::import(repo, &pack, &conflict),
+        crate::TemplateCommand::Show {
+            pack,
+            rule_id,
+            yaml,
+            fixtures,
+        } => preset::show(&pack, rule_id.as_deref(), yaml, fixtures),
+        crate::TemplateCommand::Import {
+            pack,
+            conflict,
+            only,
+            dry_run,
+            from,
+        } => preset::import(
+            repo,
+            &pack,
+            &conflict,
+            only.as_deref(),
+            dry_run,
+            from.as_deref(),
+        ),
     }
 }

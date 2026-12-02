@@ -4032,7 +4032,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "sker"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -4058,7 +4058,7 @@ dependencies = [
 
 [[package]]
 name = "sker-analyzer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ast-grep-config",
  "ast-grep-core",
@@ -4077,7 +4077,7 @@ dependencies = [
 
 [[package]]
 name = "sker-compiler"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ast-grep-config",
  "ast-grep-core",
@@ -4096,7 +4096,7 @@ dependencies = [
 
 [[package]]
 name = "sker-ledger"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -4109,7 +4109,7 @@ dependencies = [
 
 [[package]]
 name = "sker-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -4127,7 +4127,7 @@ dependencies = [
 
 [[package]]
 name = "sker-retriever"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "globset",
  "safetensors",
@@ -4144,7 +4144,7 @@ dependencies = [
 
 [[package]]
 name = "sker-schema"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "chrono",

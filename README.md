@@ -1,8 +1,8 @@
+**English** | [简体中文](README.zh-CN.md)
+
 # Sker
 
-> **面向 AI 编码代理（Coding Agents）的负面知识护栏与可审计合规编译器**
-> 
-> *Offline-first negative knowledge guardrails and auditable compliance compiler for AI coding agents.*
+> **Offline-first negative knowledge guardrails and auditable compliance compiler for AI coding agents.**
 
 [![CI](https://github.com/ai-timer/sker/actions/workflows/ci.yml/badge.svg)](https://github.com/ai-timer/sker/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ai-timer/sker?include_prereleases)](https://github.com/ai-timer/sker/releases)
@@ -10,55 +10,49 @@
 
 ---
 
-## 📚 文档中心 (Documentation)
+## Documentation
 
-| 文档指南 | 适用场景与内容简介 |
+| Guide | Overview |
 | :--- | :--- |
-| 🚀 **[快速开始 (Quickstart)](docs/quickstart.md)** | 5 分钟在已有或全新业务仓中接入 Sker 全流程 |
-| ✍️ **[规约编写与 Fixtures (Writing Rules)](docs/writing-rules.md)** | AST 语法规则、启发式语义规则、强制测试夹具与防投毒覆盖 |
-| 🤖 **[Agent 深度集成 (Agent Integration)](docs/agent-integration.md)** | Codex / Claude Code / Antigravity / Cursor / CodeBuddy 声明式接入、MCP 工具与 Hook 拦截 |
-| 🛡️ **[CI 权威重算与审计 (CI & Audit)](docs/ci-and-audit.md)** | GitHub Composite Action、SARIF 报告与人机混合判定模型 |
-| 📊 **[Ledger 遥测与治理 (Ledger & Telemetry)](docs/ledger-and-telemetry.md)** | **可选组件**：GHCR 镜像一键部署监控大盘、CLI/CI 遥测端到端上报、7 项核心指标与 SNR 噪音率治理 |
-| 📖 **[CLI 完整命令参考 (CLI Reference)](docs/cli-reference.md)** | CLI 语法、Flags 参数、远端同步、HTTP MCP、Hook 与裁决配置参考 |
+| 🚀 **[Quickstart](docs/quickstart.md)** | Onboard a new or existing repository in 5 minutes |
+| ✍️ **[Writing Rules](docs/writing-rules.md)** | AST syntax rules, semantic rules, mandatory fixtures, and anti-poisoning |
+| 🧩 **[Presets & Ecosystem](docs/presets-and-ecosystem.md)** | 7 language packs (21 rules), `extends` vs `rule template import --from`, and shared playbooks |
+| 🤖 **[Agent Integration](docs/agent-integration.md)** | Codex / Claude Code / Antigravity / Cursor / CodeBuddy integration, MCP tools, and hooks |
+| 🛡️ **[CI & Audit](docs/ci-and-audit.md)** | GitHub Composite Action, SARIF reporting, and human-agent hybrid adjudication |
+| 📊 **[Ledger & Telemetry](docs/ledger-and-telemetry.md)** | **Optional**: GHCR image deployment, CLI/CI telemetry, and SNR rule health governance |
+| ⬆️ **[Upgrading](docs/upgrading.md)** | CLI upgrades, Ledger container & DB migrations, and repository refresh checklist |
+| 📖 **[CLI Reference](docs/cli-reference.md)** | Full CLI commands, flags, remote sync, HTTP MCP, hooks, and config reference |
 
 ---
 
-## 什么是 Sker？
+## What is Sker?
 
-在现代软件工程中，AI 编码代理极大提升了开发速度，但往往缺乏项目特有的上下文，频繁违反团队沉淀的架构红线、反复踩入历史故障深坑。传统的 Prompt 堆砌不仅容易引发模型遗忘，更在规则库扩大时导致上下文窗口爆炸。
+AI coding agents accelerate development, but they often lack repository-specific context and repeatedly violate team architectural redlines or repeat historical incidents. Stuffing long prompts causes context bloat and instruction drift as rulebooks grow.
 
-**Sker** 将团队积累的“负面知识”（*What NOT to do*）编译为机器可执行、离线优先的规则包，通过分层护栏设计保证规则库在增至 500+ 条时仍维持 **$O(1)$ 的代理常驻上下文成本**，并对每一次代码合并提供不可抵赖的密码学凭据审计。
+**Sker** compiles your team's "negative knowledge" (*what NOT to do*) into an offline-first, machine-enforceable bundle. Its layered guardrail design keeps resident agent context at **$O(1)$ even with 500+ rules**, while providing tamper-evident BLAKE3 credentials for CI auditability.
 
-```mermaid
-flowchart LR
-    A["L1: 规划前检索<br/><code>sker consult</code> / MCP"] --> B["L2: 原生编码与保存<br/>Agent Tool Hook 拦截"]
-    B --> C["本地增量检查<br/><code>sker check</code> + BLAKE3 凭据"]
-    C --> D["L3: 权威 CI 门禁<br/>GitHub Action 独立重算"]
-    D --> E["L4: 遥测与治理<br/>Sker Ledger SNR 监控"]
-```
-
-- **Rust 安全依赖约束**：不引入 `git2`、`openssl-sys`、`onig_sys`、`zstd-sys` 或 C++ 版 `esaxx-rs`；tree-sitter 与 ring 为既有解析/TLS 基线，跨 macOS、Linux 与 Windows 原生运行；
-- **离线优先 (Offline-First)**：本地编译、语法分析与检索全程离线，零外部网络依赖；
-- **存量债务安全基线 (Baseline)**：采用语法 AST 节点与规范化片段锚定，行号位移不失效；
-- **绝对权威中心**：CI 独立检出全量重算，拒绝盲信本地声明，支持双人签批防规则投毒。
+### Core Architecture
+1. **O(1) Context Retrieval (`L1`)**: Built-in Tantivy BM25 index (with optional hybrid vector retrieval). Agents call `sker consult` or MCP `sker_consult` before editing to retrieve only relevant rules.
+2. **Pre/Post-Write Hook Guardrails (`L2`)**: Millisecond-level incremental diff & `ast-grep` structural checks via `sker check` and `sker hook` before/after agent edits.
+3. **Authoritative CI Gate (`L3`)**: The GitHub Action independently recomputes `git diff` and AST checks against authoritative playbooks, never trusting client-side verdicts.
 
 ---
 
-## 快速安装
+## Quick Install
 
-### 方式一：官方一键安装（推荐，macOS & Linux）
+### Option 1: Official Shell Installer (macOS & Linux)
 ```bash
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.2.0/sker-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.2.1/sker-installer.sh | sh
 ```
 
-### 方式二：Homebrew (macOS)
+### Option 2: Homebrew (macOS)
 ```bash
 brew install ai-timer/tap/sker
 ```
 
-> 上述安装地址对应当前已发布的 `v0.2.0`，包含远端同步、capture、预设包、混合检索、HTTP MCP、PostToolUse 与治理功能；详见 [CHANGELOG.md](CHANGELOG.md)。
+> These installers track the `v0.2.1` release, including 7 language preset packs, rule preview/selective import, remote playbook sync, deterministic rule capture, hybrid retrieval, HTTP MCP, PostToolUse micro-checks, and governance workflows. See [CHANGELOG.md](CHANGELOG.md).
 
-### v0.2 源码构建
+### Build from Source
 ```bash
 cargo build --release -p sker
 ./target/release/sker --version
@@ -66,34 +60,35 @@ cargo build --release -p sker
 
 ---
 
-## 5 分钟上手体验
+## 5-Minute Walkthrough
 
 ```bash
-# 1. 在项目根目录初始化 Sker 规约与 Agent 指导（自动生成 .sker.yaml、引导块与初始 bundle）
-sker init
+# 1. Initialize Sker in your repository (creates .sker.yaml, AGENTS.md block, and initial bundle)
+#    Use --with-presets to auto-import starter rules for detected languages
+sker init --with-presets
 
-# 2. 检查开发环境就绪状态
+# 2. Verify environment readiness
 sker doctor
 
-# 3. 冻结存量代码债务（后续日常检查仅关注 Git 增量 diff）
+# 3. Freeze existing code debt (daily checks focus only on incremental git diff)
 sker baseline freeze
 
-# 4. 执行本地增量检查（毫秒级输出，扫描工作区全部新增/修改行）
+# 4. Run local incremental check
 sker check
 
-# 5. Agent 规划前检索相关防踩坑提示
+# 5. Query relevant guardrails before making changes
 sker consult "use raw sql query" src/db/
 
-# 6. 按需启用更多 Agent 集成（claude / codex / cursor / codebuddy / windsurf / opencode ...）
+# 6. Enable additional agent integrations as needed
 sker agent list
-sker agent add codebuddy
+sker agent add claude
 ```
 
 ---
 
-## CI 门禁集成 (GitHub Action)
+## CI Gate Integration (GitHub Action)
 
-在项目 `.github/workflows/sker.yml` 中添加一行官方 Action 即可完成权威阻断与 PR 合规矩阵渲染：
+Add the official Composite Action in `.github/workflows/sker.yml`:
 
 ```yaml
 name: Sker Governance Gate
@@ -104,9 +99,9 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write   # 渲染 PR 幂等合规矩阵评论
-  issues: write          # PR 评论 API 支持
-  security-events: write # 上传 SARIF 报告到 GitHub Security
+  pull-requests: write   # Idempotent PR compliance matrix comments
+  issues: write
+  security-events: write # Upload SARIF to GitHub Code Scanning
 
 jobs:
   sker-check:
@@ -115,10 +110,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # 拉取完整 Git 历史
+          fetch-depth: 0
 
       - name: Run Sker CI Check
-        uses: ai-timer/sker/action@v0.2.0
+        uses: ai-timer/sker/action@v0.2.1
         with:
           sker-path: sker
           sarif-file: sker-results.sarif
@@ -128,41 +123,40 @@ jobs:
 
 ---
 
-## 可选组件：Sker Ledger 遥测看板
+## Optional: Sker Ledger Telemetry Dashboard
 
-**Sker Ledger 是可选的团队级度量与治理看板**，通过 GHCR 容器镜像 `ghcr.io/ai-timer/sker-ledger` 分发（推送 `v*` Tag 时由 CI 原生 linux/amd64 构建发布）。**仅使用 `sker` CLI 与 GitHub Action CI 门禁完全无需部署 Ledger 或 PostgreSQL**——本地检查、凭据审计与 CI 阻断均独立工作；遥测上报为 fail-open 异步设计，未配置 Ledger 时自动跳过。
+**Sker Ledger is an optional team-level telemetry and governance dashboard** distributed as a public GHCR image `ghcr.io/ai-timer/sker-ledger`. **Using `sker` CLI and the GitHub Action CI gate requires zero Ledger or PostgreSQL deployment**—local checks, credential verification, and CI blocking work standalone, and telemetry reporting is fail-open.
 
-需要团队级规则健康度看板时，一键拉起官方镜像：
+To deploy the dashboard without cloning the Rust repository, download the Compose files directly:
 
 ```bash
-cd apps/sker-ledger
-cp .env.example .env        # 编辑设置 LEDGER_BEARER_TOKEN
-docker compose up -d        # 默认拉取 ghcr.io/ai-timer/sker-ledger:v0.2.0
-# 治理看板: http://localhost:8080/dashboard
+mkdir -p sker-ledger && cd sker-ledger
+curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.2.1/apps/sker-ledger/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.2.1/apps/sker-ledger/.env.example
+cp .env.example .env        # Edit and set LEDGER_BEARER_TOKEN
+docker compose up -d        # Pulls public image ghcr.io/ai-timer/sker-ledger:v0.2.1
+# Dashboard: http://localhost:8080/dashboard
 ```
 
-详见 **[Ledger 遥测与治理](docs/ledger-and-telemetry.md)**。
+> **Note**: Sker Ledger requires PostgreSQL 16+. Do not start `ghcr.io/ai-timer/sker-ledger` in Docker Desktop as a standalone container without setting `DATABASE_URL`.
+
+See **[Ledger & Telemetry](docs/ledger-and-telemetry.md)** for full details.
 
 ---
 
-## 开发者与源码构建
+## Development & Testing
 
 ```bash
-# 克隆仓库
 git clone https://github.com/ai-timer/sker.git
 cd sker
-
-# 安装 Rust 编译产物
 cargo install --path crates/sker-cli
-
-# 运行全套本地测试
 cargo test --workspace
 ```
 
-详细参与规范请参阅 **[CONTRIBUTING.md](CONTRIBUTING.md)**。
+See **[CONTRIBUTING.md](CONTRIBUTING.md)** for contribution guidelines.
 
 ---
 
-## 许可证
+## License
 
-本项目基于 [Apache License 2.0](LICENSE) 协议开源。
+Licensed under the [Apache License 2.0](LICENSE).

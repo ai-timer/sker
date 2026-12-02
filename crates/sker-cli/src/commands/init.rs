@@ -1,12 +1,28 @@
 use super::find_repo;
 use anyhow::{Result, bail};
-use sker_schema::{AgentConfig, find_agent_preset};
+use sker_compiler::EmbeddedPresetCatalog;
+use sker_schema::{AgentConfig, ConflictPolicy, find_agent_preset};
 use std::{fs, path::Path};
 
 const START: &str = "<!-- sker:managed:start -->";
 const END: &str = "<!-- sker:managed:end -->";
 
-pub fn run(path: &Path, explicit_agents: &[String], git_hooks: bool) -> Result<()> {
+const SUPPORTED_PRESET_LANGS: &[&str] = &[
+    "go",
+    "python",
+    "typescript",
+    "java",
+    "sql",
+    "dockerfile",
+    "hcl",
+];
+
+pub fn run(
+    path: &Path,
+    explicit_agents: &[String],
+    git_hooks: bool,
+    with_presets: bool,
+) -> Result<()> {
     let repo = find_repo(path)?;
 
     // Detect project languages
@@ -14,9 +30,16 @@ pub fn run(path: &Path, explicit_agents: &[String], git_hooks: bool) -> Result<(
     for (file, name) in [
         ("go.mod", "go"),
         ("package.json", "typescript"),
+        ("tsconfig.json", "typescript"),
         ("pyproject.toml", "python"),
         ("requirements.txt", "python"),
         ("Cargo.toml", "rust"),
+        ("pom.xml", "java"),
+        ("build.gradle", "java"),
+        ("build.gradle.kts", "java"),
+        ("Dockerfile", "dockerfile"),
+        ("main.tf", "hcl"),
+        ("terraform.tf", "hcl"),
     ] {
         if repo.join(file).exists() && !languages.iter().any(|x| x == name) {
             languages.push(name.to_string());
@@ -158,6 +181,27 @@ pub fn run(path: &Path, explicit_agents: &[String], git_hooks: bool) -> Result<(
     // Idempotently append Sker rebuildable caches to .gitignore
     update_gitignore(&repo)?;
 
+    let matching_presets: Vec<&str> = languages
+        .iter()
+        .map(String::as_str)
+        .filter(|lang| SUPPORTED_PRESET_LANGS.contains(lang))
+        .collect();
+
+    if with_presets {
+        let catalog = EmbeddedPresetCatalog::new();
+        for pack in &matching_presets {
+            let report = catalog
+                .import_with_options(pack, &repo, ConflictPolicy::Skip, None, false)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            println!(
+                "preset imported: {} (imported={}, skipped={})",
+                report.pack_id,
+                report.imported_rule_ids.len(),
+                report.skipped_rule_ids.len()
+            );
+        }
+    }
+
     // Automatically perform initial compilation to create bundle.rkyv and projections
     super::compile::run(&repo, None, None, false)?;
 
@@ -171,6 +215,23 @@ pub fn run(path: &Path, explicit_agents: &[String], git_hooks: bool) -> Result<(
         languages.join(","),
         enabled_agents.join(",")
     );
+
+    if !with_presets {
+        if !matching_presets.is_empty() {
+            println!(
+                "next: preview or import starter rules for detected languages ({}):",
+                matching_presets.join(", ")
+            );
+            for pack in &matching_presets {
+                println!("  sker rule template show {pack}");
+                println!("  sker rule template import {pack}");
+            }
+        } else {
+            println!(
+                "next: run 'sker rule template list' to browse starter presets (go, python, typescript, java, sql, dockerfile, hcl)"
+            );
+        }
+    }
 
     Ok(())
 }
@@ -400,4 +461,36 @@ fi
     }
     println!("installed git hook: .git/hooks/pre-commit");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_with_presets_imports_detected_language_rules() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let repo = std::env::temp_dir().join(format!("sker_init_presets_{unique}"));
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("go.mod"), "module example.com/app\n\ngo 1.22\n").unwrap();
+
+        run(&repo, &["universal".into()], false, true).unwrap();
+
+        assert!(repo.join(".sker.yaml").exists());
+        assert!(repo.join(".sker/bundle.rkyv").exists());
+        assert!(
+            repo.join(".sker/rules/go.no-http-default-get.yaml")
+                .exists()
+        );
+        assert!(repo.join(".sker/rules/go.no-exec-shell-c.yaml").exists());
+        assert!(
+            repo.join(".sker/rules/go.no-tls-insecure-skip-verify.yaml")
+                .exists()
+        );
+
+        let _ = fs::remove_dir_all(&repo);
+    }
 }

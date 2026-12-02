@@ -1,0 +1,43 @@
+schema_version: sker.entry/v1
+rule_id: go.no-tls-insecure-skip-verify
+version: 1.0.0
+title: Disallow InsecureSkipVerify in Go TLS configuration
+domain: security.transport
+description: Setting InsecureSkipVerify to true disables X.509 certificate verification and exposes connections to MITM attacks.
+rationale: Disabling TLS certificate validation allows any attacker on the network path to intercept or tamper with traffic.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.go"
+detector: |
+  id: go-tls-skip-verify
+  language: Go
+  rule:
+    pattern:
+      context: "var _ = tls.Config{ InsecureSkipVerify: true }"
+      selector: keyed_element
+signals:
+  - signal_id: go-tls-skip-verify
+    languages: [go]
+    description: InsecureSkipVerify set to true
+    pattern: "InsecureSkipVerify: true"
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: tls-skip-positive
+    polarity: positive
+    path: presets/preset-go/fixtures/tls_skip_pos.go
+    expected: trigger
+  - fixture_id: tls-skip-negative
+    polarity: negative
+    path: presets/preset-go/fixtures/tls_skip_neg.go
+    expected: no_trigger
+compliant_alternatives:
+  - "Configure RootCAs with the expected CA certificate pool instead of disabling verification"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["InsecureSkipVerify", "tls.Config", "certificate verification", "mitm"]
+  keywords: ["go", "tls", "security", "certificate"]

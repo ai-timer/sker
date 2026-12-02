@@ -1,0 +1,36 @@
+schema_version: sker.entry/v1
+rule_id: py.no-eval
+version: 1.0.0
+title: Disallow eval() on dynamic expressions in Python
+domain: security.code-execution
+description: Calling eval() on untrusted or dynamic strings executes arbitrary Python code.
+rationale: Dynamic code evaluation bypasses input validation and leads directly to remote code execution.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.py"
+signals:
+  - signal_id: py-eval-call
+    languages: [python]
+    description: Invocation of built-in eval()
+    pattern: "eval($EXPR)"
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: py-eval-positive
+    polarity: positive
+    path: presets/preset-python/fixtures/eval_pos.py
+    expected: trigger
+  - fixture_id: py-eval-negative
+    polarity: negative
+    path: presets/preset-python/fixtures/eval_neg.py
+    expected: no_trigger
+compliant_alternatives:
+  - "Use ast.literal_eval() for literals, json.loads() for JSON, or an explicit dispatch mapping"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["eval", "code injection", "arbitrary execution"]
+  keywords: ["python", "eval", "security", "rce"]

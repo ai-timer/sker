@@ -109,15 +109,9 @@ impl SkerServer {
 }
 
 pub(crate) fn contract_schema(tool_name: &str, schema_kind: &str) -> Arc<JsonObject> {
-    let contract: Value = serde_json::from_str(include_str!(
-        "../../../specs/003-sker-v0.2/contracts/mcp-tools.json"
-    ))
-    .or_else(|_| {
-        serde_json::from_str(include_str!(
-            "../../../specs/002-sker-release-preview/contracts/mcp-tools.json"
-        ))
-    })
-    .unwrap_or(Value::Null);
+    let contract: Value =
+        serde_json::from_str(include_str!("../../sker-schema/contracts/mcp-tools.json"))
+            .unwrap_or(Value::Null);
 
     let schema = contract["tools"]
         .as_array()

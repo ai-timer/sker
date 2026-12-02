@@ -189,7 +189,7 @@ pub fn write_projections(
                 if path.is_dir()
                     && let Some(name) = path.file_name().and_then(|n| n.to_str())
                 {
-                    // Strictly clean up sker-* directories not in active set, leave other tools like speckit-* intact
+                    // Strictly clean up sker-* directories not in active set, leave other third-party skills intact
                     if name.starts_with("sker-") && !active_skill_dirs.contains(name) {
                         fs::remove_dir_all(&path)?;
                     }
@@ -363,9 +363,9 @@ mod tests {
         fs::create_dir_all(&temp).unwrap();
 
         let skills_dir = temp.join(".agents/skills");
-        fs::create_dir_all(skills_dir.join("speckit-custom")).unwrap();
+        fs::create_dir_all(skills_dir.join("user-custom")).unwrap();
         fs::write(
-            skills_dir.join("speckit-custom/SKILL.md"),
+            skills_dir.join("user-custom/SKILL.md"),
             "# User Custom Skill",
         )
         .unwrap();
@@ -385,7 +385,7 @@ mod tests {
         write_projections(&bundle, &temp, &agents).unwrap();
 
         assert!(
-            skills_dir.join("speckit-custom/SKILL.md").exists(),
+            skills_dir.join("user-custom/SKILL.md").exists(),
             "Non-sker user skills must be preserved"
         );
         assert!(

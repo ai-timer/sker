@@ -1,48 +1,48 @@
-name: 缺陷或误报反馈 (Bug / False Positive Report)
-description: 反馈 Sker 核心引擎、CLI、Action 或规约规则中的缺陷或误报
+name: Bug / False Positive Report
+description: Report a bug or false positive in the Sker CLI, analyzer, compiler, action, or playbook rules
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈问题！请尽量提供详尽的信息，以便维护团队能够准确复现。
+        Thanks for reporting an issue! Please provide as much detail as possible so maintainers can reproduce it.
   - type: dropdown
     id: component
     attributes:
-      label: 受影响组件 (Affected Component)
+      label: Affected Component
       options:
-        - "sker (命令行工具)"
-        - "sker-analyzer / ast-grep (分析引擎)"
-        - "sker-compiler (规则编译器)"
-        - "sker-retriever / consult (检索器)"
-        - "sker-mcp (MCP 服务)"
+        - "sker (CLI)"
+        - "sker-analyzer / ast-grep (Analysis Engine)"
+        - "sker-compiler (Rule Compiler)"
+        - "sker-retriever / consult (Retriever)"
+        - "sker-mcp (MCP Server)"
         - "action (GitHub Action)"
-        - "sker-ledger (遥测账本)"
-        - "规约误报 (False Positive in Playbook)"
+        - "sker-ledger (Telemetry Ledger)"
+        - "Playbook False Positive"
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Sker 版本 (Sker Version)
-      placeholder: "e.g. v0.1.1-preview, git commit hash"
+      label: Sker Version
+      placeholder: "e.g. v0.2.1, git commit hash"
     validations:
       required: true
   - type: textarea
     id: reproduction
     attributes:
-      label: 问题描述与最小复现步骤 (Description & Minimal Reproduction)
+      label: Description & Minimal Reproduction
       placeholder: |
-        1. 执行命令 `sker check ...`
-        2. 触发的代码片段如下：
+        1. Command run: `sker check ...`
+        2. Code snippet triggering the issue:
         ...
-        3. 得到的实际输出 vs 预期行为
+        3. Actual output vs. expected behavior
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: 诊断输出或日志 (Diagnostic Logs)
-      description: 可附上 `sker doctor` 的输出或报错堆栈
+      label: Diagnostic Logs
+      description: Optionally attach `sker doctor` output or stack traces
       render: shell
