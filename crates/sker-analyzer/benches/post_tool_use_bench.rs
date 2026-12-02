@@ -85,6 +85,7 @@ fn main() {
         file_path: "migrations/001.sql".into(),
         content: Some(content),
         repo_root: None,
+        budget_ms: None,
     };
     let checker = FastMicroChecker;
 

@@ -406,15 +406,19 @@ fn capture_presets_and_post_tool_microcheck_complete_on_release_binary() {
         &[("SKER_CACHE_DIR", &cache)],
     ));
 
-    let mut hook = Command::new(env!("CARGO_BIN_EXE_sker"))
-        .args([
-            "hook",
-            "--repo",
-            repo.to_str().unwrap(),
-            "--event",
-            "post-tool-use",
-            "--hard-block",
-        ])
+    let mut hook_command = Command::new(env!("CARGO_BIN_EXE_sker"));
+    hook_command.args([
+        "hook",
+        "--repo",
+        repo.to_str().unwrap(),
+        "--event",
+        "post-tool-use",
+        "--hard-block",
+    ]);
+    if cfg!(debug_assertions) {
+        hook_command.args(["--budget-ms", "500"]);
+    }
+    let mut hook = hook_command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -437,28 +441,25 @@ fn capture_presets_and_post_tool_microcheck_complete_on_release_binary() {
         .unwrap();
     let hook = hook.wait_with_output().unwrap();
     let result: Value = serde_json::from_slice(&hook.stdout).unwrap();
-    if cfg!(debug_assertions) && result["verdict"] == "degraded" {
-        assert_eq!(
-            result["degraded_reason"], "timeout",
-            "hook output: {result}"
-        );
-        assert_eq!(hook.status.code(), Some(0), "hook output: {result}");
-    } else {
-        assert_eq!(hook.status.code(), Some(1), "hook output: {result}");
-        assert_eq!(result["verdict"], "intercept");
-        assert!(
-            result["rule_ids"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|rule_id| rule_id == "sql.no-drop"),
-            "hook output: {result}"
-        );
-    }
+    assert_eq!(hook.status.code(), Some(1), "hook output: {result}");
+    assert_eq!(result["verdict"], "intercept");
+    assert!(
+        result["rule_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rule_id| rule_id == "sql.no-drop"),
+        "hook output: {result}"
+    );
 
-    let safe = Command::new(env!("CARGO_BIN_EXE_sker"))
+    let mut safe_command = Command::new(env!("CARGO_BIN_EXE_sker"));
+    safe_command
         .args(["hook", "--repo", repo.to_str().unwrap(), "post-tool-use"])
-        .env("SKER_MODEL_DIR", repo.join("empty-model"))
+        .env("SKER_MODEL_DIR", repo.join("empty-model"));
+    if cfg!(debug_assertions) {
+        safe_command.args(["--budget-ms", "500"]);
+    }
+    let safe = safe_command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -483,11 +484,7 @@ fn capture_presets_and_post_tool_microcheck_complete_on_release_binary() {
     let safe = safe.wait_with_output().unwrap();
     assert_success(&safe);
     let safe_result = stdout_json(&safe);
-    if cfg!(debug_assertions) && safe_result["verdict"] == "degraded" {
-        assert_eq!(safe_result["degraded_reason"], "timeout");
-    } else {
-        assert_eq!(safe_result["verdict"], "pass");
-    }
+    assert_eq!(safe_result["verdict"], "pass");
     fs::remove_dir_all(repo).unwrap();
 }
 

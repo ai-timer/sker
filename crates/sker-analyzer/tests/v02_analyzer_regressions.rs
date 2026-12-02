@@ -254,6 +254,7 @@ fn test_regression_microcheck_guarantees() {
         file_path: "db/init.sql".into(),
         content: Some("DROP TABLE users;".into()),
         repo_root: None,
+        budget_ms: None,
     };
     let read_res = checker.check_file(&bundle, &read_req);
     assert_eq!(read_res.verdict, MicroCheckVerdict::Pass);
@@ -265,6 +266,7 @@ fn test_regression_microcheck_guarantees() {
         file_path: "db/init.sql".into(),
         content: Some("DROP TABLE users;".into()),
         repo_root: None,
+        budget_ms: None,
     };
     let sker_res = checker.check_file(&bundle, &sker_req);
     assert_eq!(sker_res.verdict, MicroCheckVerdict::Pass);
@@ -275,6 +277,7 @@ fn test_regression_microcheck_guarantees() {
         file_path: "db/init.sql".into(),
         content: Some("SELECT \0 BINARY".into()),
         repo_root: None,
+        budget_ms: None,
     };
     let bin_res = checker.check_file(&bundle, &bin_req);
     assert_eq!(bin_res.verdict, MicroCheckVerdict::Degraded);
@@ -289,6 +292,7 @@ fn test_regression_microcheck_guarantees() {
         file_path: "db/init.sql".into(),
         content: Some("DROP TABLE users;".into()),
         repo_root: None,
+        budget_ms: None,
     };
     let write_res = checker.check_file(&bundle, &write_req);
     assert_eq!(write_res.verdict, MicroCheckVerdict::Intercept);
@@ -302,6 +306,7 @@ fn test_regression_microcheck_guarantees() {
         file_path: "db/init.sql".into(),
         content: Some("SELECT * FROM users LIMIT 10;".into()),
         repo_root: None,
+        budget_ms: None,
     };
     let clean_res = checker.check_file(&bundle, &clean_req);
     assert_eq!(clean_res.verdict, MicroCheckVerdict::Pass);
@@ -313,6 +318,7 @@ fn test_regression_microcheck_guarantees() {
         file_path: "db/large.sql".into(),
         content: Some(huge_content),
         repo_root: None,
+        budget_ms: None,
     };
     let oversize_res = checker.check_file(&bundle, &oversize_req);
     assert_eq!(oversize_res.verdict, MicroCheckVerdict::Degraded);
@@ -333,6 +339,7 @@ fn test_regression_microcheck_guarantees() {
         file_path: "db/query.sql".into(),
         content: Some("SELECT * FROM users LIMIT 10;".into()),
         repo_root: None,
+        budget_ms: None,
     };
     let sem_res = checker.check_file(&semantic_bundle, &sem_req);
     assert_eq!(sem_res.verdict, MicroCheckVerdict::Pass);

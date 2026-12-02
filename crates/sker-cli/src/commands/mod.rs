@@ -188,7 +188,14 @@ pub async fn run(command: Command) -> Result<()> {
             event,
             pos_event,
             hard_block,
-        } => hook::run(&repo, event.as_deref(), pos_event.as_deref(), hard_block),
+            budget_ms,
+        } => hook::run(
+            &repo,
+            event.as_deref(),
+            pos_event.as_deref(),
+            hard_block,
+            budget_ms,
+        ),
     }
 }
 

@@ -288,6 +288,9 @@ fn federated_sync_compile_cache_and_post_tool_hook_are_wired() {
         if hard_block {
             command.arg("--hard-block");
         }
+        if cfg!(debug_assertions) {
+            command.args(["--budget-ms", "500"]);
+        }
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

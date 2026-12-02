@@ -141,7 +141,8 @@ fn read_input_bytes(
 
 /// Executes single-file microcheck with a 30ms watchdog timer and integrity guards.
 pub fn run_microcheck(bundle: &RuleBundle, request: &MicroCheckRequest) -> MicroCheckResult {
-    run_microcheck_with_budget(bundle, request, Duration::from_millis(BUDGET_MS))
+    let budget = Duration::from_millis(request.budget_ms.unwrap_or(BUDGET_MS));
+    run_microcheck_with_budget(bundle, request, budget)
 }
 
 pub(crate) fn run_microcheck_with_budget(
@@ -447,6 +448,7 @@ mod tests {
             file_path: "src/main.rs".into(),
             content: Some("fn main() {}".into()),
             repo_root: None,
+            budget_ms: None,
         };
         let result = run_microcheck_with_budget(&bundle, &req, Duration::ZERO);
         assert_eq!(result.verdict, MicroCheckVerdict::Degraded);
@@ -494,6 +496,7 @@ mod tests {
             file_path: "test.bin".into(),
             content: Some("hello\0world".into()),
             repo_root: None,
+            budget_ms: None,
         };
         let result = run_microcheck(&bundle, &req);
         assert_eq!(result.verdict, MicroCheckVerdict::Degraded);
@@ -525,6 +528,7 @@ mod tests {
             file_path: path.display().to_string(),
             content: None,
             repo_root: None,
+            budget_ms: None,
         };
         let result = run_microcheck(&test_bundle(), &request);
         assert_eq!(result.verdict, MicroCheckVerdict::Degraded);
@@ -554,6 +558,7 @@ mod tests {
             file_path: "large.txt".into(),
             content: Some(big_content),
             repo_root: None,
+            budget_ms: None,
         };
         let result = run_microcheck(&bundle, &req);
         assert_eq!(result.verdict, MicroCheckVerdict::Degraded);

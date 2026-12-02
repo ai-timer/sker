@@ -366,6 +366,14 @@ pub enum Command {
             help = "Exit with code 1 if deterministic BLOCK rules are violated"
         )]
         hard_block: bool,
+
+        #[arg(
+            long,
+            value_name = "MS",
+            default_value_t = 30,
+            help = "Post-tool-use microcheck watchdog budget in milliseconds"
+        )]
+        budget_ms: u64,
     },
 }
 

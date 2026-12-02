@@ -353,6 +353,7 @@ pub fn handle_post_tool_use(
             file_path: path.to_string(),
             content: None,
             repo_root: None,
+            budget_ms: None,
         };
         let res = checker.check_file(bundle, &req);
         let elapsed_ms = res

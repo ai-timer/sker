@@ -15,6 +15,7 @@ pub fn run(
     event: Option<&str>,
     pos_event: Option<&str>,
     hard_block: bool,
+    budget_ms: u64,
 ) -> Result<()> {
     let event = match (event, pos_event) {
         (Some(flag), Some(positional)) if flag != positional => {
@@ -32,7 +33,7 @@ pub fn run(
         "post-tool-use" => {
             let input: sker_mcp::PostToolUseInput = serde_json::from_str(&input)
                 .context("PostToolUse hook input must be valid JSON")?;
-            let result = post_tool_use(&repo, &input)?;
+            let result = post_tool_use(&repo, &input, budget_ms)?;
             println!("{}", serde_json::to_string(&result)?);
             if hard_block && result.verdict == MicroCheckVerdict::Intercept {
                 std::process::exit(1);
@@ -64,7 +65,11 @@ fn pre_tool_use(repo: &Path, input: &str, hard_block: bool) -> Result<()> {
     Ok(())
 }
 
-fn post_tool_use(repo: &Path, input: &sker_mcp::PostToolUseInput) -> Result<MicroCheckResult> {
+fn post_tool_use(
+    repo: &Path,
+    input: &sker_mcp::PostToolUseInput,
+    budget_ms: u64,
+) -> Result<MicroCheckResult> {
     let tool_name = input.tool_name.as_deref().unwrap_or("");
     if sker_mcp::hook::is_sker_tool(tool_name) {
         return Ok(skipped("skipped_sker_tool"));
@@ -120,6 +125,7 @@ fn post_tool_use(repo: &Path, input: &sker_mcp::PostToolUseInput) -> Result<Micr
         file_path: path.as_str().to_string(),
         content,
         repo_root: Some(repo.to_string_lossy().into_owned()),
+        budget_ms: Some(budget_ms),
     };
     Ok(sker_analyzer::FastMicroChecker.check_file(&rule_bundle, &request))
 }
@@ -194,6 +200,7 @@ mod tests {
         assert!(RepoPath::new("../outside.rs").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn relative_symlinks_cannot_escape_the_repository() {
         let root = std::env::temp_dir().join(format!("sker-hook-{}", std::process::id()));

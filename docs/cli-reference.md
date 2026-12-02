@@ -165,11 +165,12 @@ sker mcp --repo <REPO> --http 127.0.0.1:8765
 在 Agent 执行工具调用或保存代码时执行的本地拦截器。
 
 ```bash
-sker hook [--repo <REPO>] [--event pre-tool-use|post-tool-use] [EVENT] [--hard-block]
+sker hook [--repo <REPO>] [--event pre-tool-use|post-tool-use] [EVENT] [--hard-block] [--budget-ms <MS>]
 ```
 - 默认事件为 `pre-tool-use`；也可将 `pre-tool-use` 或 `post-tool-use` 作为位置参数传入。
 - `post-tool-use`: 对单个变更文件执行确定性微检，30 ms 看门狗超时或解析不支持时显式返回降级结果。
 - `--hard-block`: 命中硬性 `BLOCK` 规则时返回非零状态码阻断写入。
+- `--budget-ms <MS>`: `post-tool-use` 微检看门狗预算（毫秒），默认 `30`，透传给 `MicroCheckRequest.budget_ms`。仅供 Debug 构建下的功能集成测试放宽预算以抵御共享 CI 虚拟机抖动；生产 Hook 不应调高，30 ms SLA 仍由 Release 基准严格守卫。
 - 在交互终端直接运行时会先向 `stderr` 打印等待提示（正常由 Agent Hook 管道喂入 JSON；可手动粘贴 JSON 后按 Ctrl+D 结束输入），`stdout` JSON 输出协议不变。
 
 ---

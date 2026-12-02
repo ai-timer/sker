@@ -81,6 +81,7 @@ mod tests {
             file_path: "migrations/001.sql".into(),
             content: Some("DROP TABLE users;".into()),
             repo_root: None,
+            budget_ms: None,
         };
 
         let res = checker.check_file(&bundle, &req);
@@ -97,6 +98,7 @@ mod tests {
             file_path: "migrations/001.sql".into(),
             content: Some("SELECT id FROM users LIMIT 10;".into()),
             repo_root: None,
+            budget_ms: None,
         };
         let safe_res = checker.check_file(&bundle, &safe_req);
         assert_eq!(safe_res.verdict, MicroCheckVerdict::Pass);
