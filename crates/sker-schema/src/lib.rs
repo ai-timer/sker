@@ -68,7 +68,7 @@ pub use ledger::{
     RuleLifecycle, RuleLifecycleSnapshot,
 };
 pub use microcheck::{DegradedReason, MicroCheckRequest, MicroCheckResult, MicroCheckVerdict};
-pub use path::{RepoPath, RepoPathError, normalize_repo_path};
+pub use path::{RepoPath, RepoPathError, file_url_to_path, normalize_repo_path, path_to_file_url};
 pub use preset::{ConflictPolicy, ImportReport, PresetSummary};
 pub use retrieval::{
     DEFAULT_MODEL_ID, DEFAULT_MODEL_SHA256, DEFAULT_MODEL_WEIGHTS_URL, DEFAULT_TOKENIZER_SHA256,

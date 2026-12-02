@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use sker_schema::{CachedArchiveMeta, SyncError, normalize_repo_path};
+use sker_schema::{CachedArchiveMeta, RepoPath, SyncError, normalize_repo_path};
 use std::{
     collections::HashSet,
     fs::{self, File},
@@ -284,7 +284,16 @@ fn collect_files(
         } else if metadata.is_file()
             && let Ok(rel) = path.strip_prefix(base)
         {
-            out.push(rel.to_string_lossy().to_string());
+            let normalized = RepoPath::new(rel).map_err(|error| {
+                std::io::Error::new(
+                    ErrorKind::InvalidData,
+                    format!(
+                        "invalid cached playbook relative path {}: {error}",
+                        rel.display()
+                    ),
+                )
+            })?;
+            out.push(normalized.into());
         } else {
             return Err(std::io::Error::new(
                 ErrorKind::InvalidData,

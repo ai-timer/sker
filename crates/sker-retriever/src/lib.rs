@@ -166,7 +166,8 @@ fn is_cjk(c: char) -> bool {
 }
 
 fn normalize_path(p: &str) -> String {
-    let mut s = p.trim();
+    let owned = p.trim().replace('\\', "/");
+    let mut s = owned.as_str();
     while let Some(stripped) = s.strip_prefix("./") {
         s = stripped;
     }
@@ -361,12 +362,13 @@ fn compile_paths(paths: &[String]) -> Result<Vec<GlobSet>, RetrievalError> {
     paths
         .iter()
         .map(|pattern| {
+            let normalized = normalize_path(pattern);
             let mut b = GlobSetBuilder::new();
-            let glob = Glob::new(pattern).map_err(|e| RetrievalError::InvalidQuery {
+            let glob = Glob::new(&normalized).map_err(|e| RetrievalError::InvalidQuery {
                 detail: e.to_string(),
             })?;
             b.add(glob);
-            if let Some(stripped) = pattern.strip_prefix("**/")
+            if let Some(stripped) = normalized.strip_prefix("**/")
                 && let Ok(fallback_glob) = Glob::new(stripped)
             {
                 b.add(fallback_glob);

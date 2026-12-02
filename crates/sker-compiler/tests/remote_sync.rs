@@ -170,7 +170,7 @@ fn test_source_url(
         server.stop();
     }
 
-    (format!("file://{}", archive_path.display()), None)
+    (sker_schema::path_to_file_url(&archive_path), None)
 }
 
 #[test]

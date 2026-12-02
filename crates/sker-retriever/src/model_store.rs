@@ -1,7 +1,8 @@
 //! Model storage, pinned SHA-256 verification and graceful lexical fallback notice.
 use serde::{Deserialize, Serialize};
 use sker_schema::{
-    DEFAULT_MODEL_ID, DEFAULT_MODEL_SHA256, ModelManifest, ModelStatus, SyncError, VectorModelStore,
+    DEFAULT_MODEL_ID, DEFAULT_MODEL_SHA256, ModelManifest, ModelStatus, SyncError,
+    VectorModelStore, file_url_to_path,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -595,9 +596,9 @@ fn fetch_artifact_to_temp(
     target_path: &Path,
     max_bytes: usize,
 ) -> Result<TempArtifact, SyncError> {
-    if let Some(path) = url.strip_prefix("file://") {
-        let file = File::open(path).map_err(|e| SyncError::CacheIo {
-            detail: format!("reading local artifact {path}: {e}"),
+    if let Some(path) = file_url_to_path(url) {
+        let file = File::open(&path).map_err(|e| SyncError::CacheIo {
+            detail: format!("reading local artifact {}: {e}", path.display()),
         })?;
         return download_reader_to_temp(file, url, target_path, max_bytes);
     }
@@ -842,7 +843,7 @@ mod tests {
     }
 
     fn file_url(path: &Path) -> String {
-        format!("file://{}", path.display())
+        sker_schema::path_to_file_url(path)
     }
 
     fn test_manifest(weights_url: String, tokenizer_url: String, weights: &[u8]) -> ModelManifest {

@@ -520,7 +520,7 @@ fn missing_and_corrupt_models_are_isolated_and_bm25_remains_available() {
             "model",
             "download",
             "--url",
-            &format!("file://{}", bad_weights.display()),
+            &sker_schema::path_to_file_url(&bad_weights),
         ])
         .env("SKER_MODEL_DIR", &model_dir)
         .output()

@@ -1,7 +1,8 @@
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use sker_schema::{
-    CachedArchiveMeta, RemotePlaybookRef, SyncError, SyncReport, Timestamp, normalize_repo_path,
+    CachedArchiveMeta, RemotePlaybookRef, SyncError, SyncReport, Timestamp, file_url_to_path,
+    normalize_repo_path,
 };
 use std::{
     collections::HashSet,
@@ -730,7 +731,7 @@ impl sker_schema::RemotePlaybookSync for RemoteSyncer {
     fn sync(&self, source: &RemotePlaybookRef) -> Result<SyncReport, SyncError> {
         let target_url = resolve_archive_url(source);
 
-        let mut archive = if let Some(file_path) = target_url.strip_prefix("file://") {
+        let mut archive = if let Some(file_path) = file_url_to_path(&target_url) {
             if let Some(token_env) = &source.token_env {
                 let token = std::env::var(token_env).map_err(|_| SyncError::AuthFailed {
                     source_id: source.source_id.clone(),
@@ -741,8 +742,8 @@ impl sker_schema::RemotePlaybookSync for RemoteSyncer {
                     });
                 }
             }
-            let file = File::open(file_path).map_err(|e| SyncError::CacheIo {
-                detail: format!("reading local archive {file_path}: {e}"),
+            let file = File::open(&file_path).map_err(|e| SyncError::CacheIo {
+                detail: format!("reading local archive {}: {e}", file_path.display()),
             })?;
             download_archive_to_temp(file, &self.cache_root, &target_url, MAX_ARCHIVE_BYTES)?
         } else {
@@ -1155,9 +1156,8 @@ mod tests {
         let syncer = RemoteSyncer::with_cache_dir(&cache);
 
         let error = syncer
-            .sync(&remote_test_source(format!(
-                "file://{}",
-                source_path.display()
+            .sync(&remote_test_source(sker_schema::path_to_file_url(
+                &source_path,
             )))
             .unwrap_err();
         assert!(error.to_string().contains("unsafe archive entry path"));
@@ -1182,7 +1182,7 @@ mod tests {
         ]);
         fs::write(&source_path, &archive).unwrap();
         let archive_sha256 = format!("{:x}", Sha256::digest(&archive));
-        let source = remote_test_source(format!("file://{}", source_path.display()));
+        let source = remote_test_source(sker_schema::path_to_file_url(&source_path));
         let syncer = RemoteSyncer::with_cache_dir(&cache);
 
         let report = syncer.sync(&source).unwrap();
@@ -1235,7 +1235,7 @@ mod tests {
         let source = root.join("archive.tar.gz");
         fs::write(&source, vec![9u8; 65]).unwrap();
         let file = File::open(&source).unwrap();
-        let url = format!("file://{}", source.display());
+        let url = sker_schema::path_to_file_url(&source);
 
         let error = download_archive_to_temp(file, &cache_root, &url, 64).unwrap_err();
         assert!(matches!(
@@ -1321,7 +1321,7 @@ mod tests {
         let source = RemotePlaybookRef {
             source_id: "streamed-playbook".into(),
             kind: RuleSourceKind::CentralPlaybook,
-            url: format!("file://{}", archive_path.display()),
+            url: sker_schema::path_to_file_url(&archive_path),
             ref_name: Some("v1".into()),
             token_env: None,
             version: None,

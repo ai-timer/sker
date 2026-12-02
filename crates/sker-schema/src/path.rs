@@ -78,6 +78,32 @@ pub fn normalize_repo_path(path: &str) -> Result<String, RepoPathError> {
     Ok(segments.join("/"))
 }
 
+/// Parses a `file://` URL into a local filesystem path, supporting both Unix
+/// (`file:///tmp/foo`) and Windows (`file:///D:/a/foo`, `file://D:\a\foo`,
+/// `file://localhost/D:/a/foo`) forms.
+pub fn file_url_to_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if let Some(trimmed) = rest.strip_prefix('/')
+        && trimmed.len() >= 2
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+    {
+        return Some(PathBuf::from(trimmed));
+    }
+    Some(PathBuf::from(rest))
+}
+
+/// Formats a filesystem path as a cross-platform `file://` URL with forward slashes.
+pub fn path_to_file_url(path: &Path) -> String {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    if normalized.starts_with('/') {
+        format!("file://{normalized}")
+    } else {
+        format!("file:///{normalized}")
+    }
+}
+
 impl fmt::Display for RepoPath {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
@@ -150,5 +176,35 @@ mod tests {
         let path: RepoPath = serde_json::from_value(serde_json::json!("./src\\lib.rs")).unwrap();
         assert_eq!(path.as_str(), "src/lib.rs");
         assert!(serde_json::from_value::<RepoPath>(serde_json::json!("../secret")).is_err());
+    }
+
+    #[test]
+    fn converts_file_urls_cross_platform() {
+        assert_eq!(
+            file_url_to_path("file:///tmp/archive.tar.gz"),
+            Some(PathBuf::from("/tmp/archive.tar.gz"))
+        );
+        assert_eq!(
+            file_url_to_path("file:///D:/a/sker/archive.tar.gz"),
+            Some(PathBuf::from("D:/a/sker/archive.tar.gz"))
+        );
+        assert_eq!(
+            file_url_to_path("file://localhost/C:/repo/model.safetensors"),
+            Some(PathBuf::from("C:/repo/model.safetensors"))
+        );
+        assert_eq!(
+            file_url_to_path("file://D:\\a\\archive.tar.gz"),
+            Some(PathBuf::from("D:\\a\\archive.tar.gz"))
+        );
+        assert_eq!(file_url_to_path("https://example.com/a.tar.gz"), None);
+
+        assert_eq!(
+            path_to_file_url(Path::new("/tmp/a.tar.gz")),
+            "file:///tmp/a.tar.gz"
+        );
+        assert_eq!(
+            path_to_file_url(Path::new("D:\\a\\b.tar.gz")),
+            "file:///D:/a/b.tar.gz"
+        );
     }
 }
