@@ -351,6 +351,7 @@ impl PresetCatalog for MockPreset {
             rule_count: 5,
             description: "SQL preset".into(),
             entries: vec!["SQL-001".into()],
+            rules: vec![],
         }]
     }
     fn import(
@@ -364,6 +365,7 @@ impl PresetCatalog for MockPreset {
             imported_rule_ids: vec!["SQL-001".into()],
             skipped_rule_ids: vec![],
             renamed_rule_ids: vec![],
+            dry_run: false,
         })
     }
 }

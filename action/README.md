@@ -28,11 +28,11 @@ jobs:
 
       - name: Install Sker CLI
         run: |
-          curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.2.0/sker-installer.sh | sh
+          curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.2.1/sker-installer.sh | sh
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Run Sker Governance Gate
-        uses: ai-timer/sker/action@v0.2.0
+        uses: ai-timer/sker/action@v0.2.1
         with:
           sker-path: sker
           sarif-file: sker-results.sarif

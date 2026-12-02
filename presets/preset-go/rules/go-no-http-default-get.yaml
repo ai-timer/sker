@@ -1,0 +1,43 @@
+schema_version: sker.entry/v1
+rule_id: go.no-http-default-get
+version: 1.0.0
+title: Disallow http.Get using the global DefaultClient without a timeout
+domain: reliability.network
+description: Calling http.Get() uses http.DefaultClient, which has no request timeout and can hang goroutines indefinitely.
+rationale: Outbound HTTP calls without explicit timeouts exhaust file descriptors and goroutines when upstream services stall.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.go"
+detector: |
+  id: go-http-get
+  language: Go
+  rule:
+    pattern:
+      context: "func _() { http.Get($URL) }"
+      selector: call_expression
+signals:
+  - signal_id: go-http-get
+    languages: [go]
+    description: Invocation of http.Get() without explicit client timeout
+    pattern: "http.Get($URL)"
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: http-get-positive
+    polarity: positive
+    path: presets/preset-go/fixtures/http_get_pos.go
+    expected: trigger
+  - fixture_id: http-get-negative
+    polarity: negative
+    path: presets/preset-go/fixtures/http_get_neg.go
+    expected: no_trigger
+compliant_alternatives:
+  - "Construct an *http.Client with Timeout set and use http.NewRequestWithContext(ctx, http.MethodGet, url, nil)"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["http.Get", "DefaultClient", "http timeout", "goroutine leak"]
+  keywords: ["go", "http", "timeout", "reliability"]

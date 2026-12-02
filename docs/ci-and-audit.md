@@ -1,22 +1,24 @@
-# CI 权威重算与人机混合审计体系 (CI & Audit)
+**English** | [简体中文](zh-CN/ci-and-audit.md)
 
-在现代团队中，代码的提交者既可能是人类工程师，也可能是由 AI 代理全自动或半自动生成的 Pull Request。Sker 通过一套**权威 CI 独立重算体系**与**人机混合判定模型**，兼顾日常开发效率与企业安全红线。
+# CI Recomputation & Human-Agent Hybrid Audit (CI & Audit)
 
----
-
-## 1. 核心安全哲学：CI 是唯一权威中心
-
-- **L1/L2（本地检索与 Hook）是不受信任的效率层**：本地代码、Git 树与凭据均可能由恶意脚本伪造或绕过。
-- **L3（GitHub Action）是不可逾越的权威门禁**：
-  - CI 绝不读取或信任开发者本地上传的扫描结论；
-  - CI 检出代码后，由官方 Action 使用隔离的 `sker` 引擎**重新计算 Git diff**，并使用主分支权威规约包**独立执行全量 AST 分析**；
-  - 本地上传的 `.sker/credential.json` 仅作为“供审证据”，必须通过密码学哈希比对。
+Modern repositories receive Pull Requests from both human engineers and AI coding agents. Sker combines **authoritative CI recomputation** with a **human-agent hybrid adjudication model** to balance developer velocity with security redlines.
 
 ---
 
-## 2. GitHub Composite Action 接入
+## 1. Core Security Philosophy: CI Is the Sole Authority
 
-在业务仓创建 `.github/workflows/sker-governance.yml`：
+- **L1/L2 (Local Retrieval & Hooks) are untrusted efficiency layers**: Local code, Git trees, and client verdicts can be bypassed or spoofed.
+- **L3 (GitHub Action) is the non-bypassable authoritative gate**:
+  - CI never trusts locally uploaded scan results;
+  - After checkout, the official Action uses an isolated `sker` binary to **recompute the Git diff** and **independently run full AST analysis** against authoritative playbooks;
+  - Uploaded `.sker/credential.json` files are treated as auditable evidence and verified cryptographically.
+
+---
+
+## 2. GitHub Composite Action Setup
+
+Create `.github/workflows/sker-governance.yml`:
 
 ```yaml
 name: Sker Governance Gate
@@ -27,9 +29,9 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write   # 渲染幂等合规矩阵评论
-  issues: write          # PR 评论 API 支持
-  security-events: write # 上传 SARIF 报告到 GitHub Security
+  pull-requests: write   # Idempotent compliance matrix comments
+  issues: write
+  security-events: write # Upload SARIF to GitHub Security
 
 jobs:
   sker-gate:
@@ -38,74 +40,72 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # 必须拉取完整历史以提取精确 diff
+          fetch-depth: 0 # Required for accurate incremental diff
 
       - name: Run Sker PR Governance Action
-        uses: ai-timer/sker/action@v0.2.0
+        uses: ai-timer/sker/action@v0.2.1
         with:
           sker-path: sker
           sarif-file: sker-results.sarif
           report-file: sker-check-report.json
           protected-agent-label: agent-authored
-          # 可选：配置 Ledger 遥测上报
+          # Optional: Ledger telemetry reporting
           # ledger-url: ${{ secrets.SKER_LEDGER_URL }}
           # ledger-token: ${{ secrets.SKER_LEDGER_TOKEN }}
 ```
 
 ---
 
-## 3. 人机混合 PR 判定模型
+## 3. Human-Agent Hybrid PR Adjudication Model
 
-Action 内部脚本（`classify-pr.sh` 与 `verify-pr.sh`）会自动判定当前 Pull Request 的角色类型：
+Internal action scripts (`classify-pr.sh` and `verify-pr.sh`) classify each PR as Human or Agent:
 
 ```mermaid
 flowchart TD
-    PR["Pull Request 事件"] --> B{"是否存在 Agent 证据？<br/>1. 具有 protected label: agent-authored<br/>2. 包含 .sker/credential.json<br/>3. PR 声明 Sker-Actor: agent<br/>4. Git commit 包含 Co-authored-by: 或 Sker-Agent: 签名"}
-    B -- "是" --> AGENT["判定为: Agent PR"]
-    B -- "否" --> HUMAN["判定为: Human PR"]
-    
-    AGENT --> G1{"Sker 检查退出码"}
-    HUMAN --> G2{"Sker 检查退出码"}
-    
-    G1 -- "0 (Passed)" --> V["核验 BLAKE3 凭据摘要与 diff 绑定"]
-    G1 -- "1 (Deterministic Block / Escalate)" --> BLOCK1["🛑 阻断合并 (Block)"]
-    G1 -- "2 (Pending Semantic / Incomplete)" --> BLOCK2["🛑 阻断合并 (缺少人工/凭据审批)"]
-    
-    V -- "凭据合法" --> PASS1["✅ 放行 (Pass)"]
-    V -- "凭据失效/被篡改/含 Escalate" --> BLOCK3["🛑 阻断合并 (Credential Tampered / Escalated)"]
-    
-    G2 -- "0 (Passed)" --> PASS2["✅ 放行 (Pass)"]
-    G2 -- "1 (Deterministic Block)" --> BLOCK4["🛑 阻断合并 (Block)"]
-    G2 -- "2 (Pending Semantic)" --> PASS3["⚠️ Fail-Open 放行 (允许人类自主知情决策)"]
+    PR["Pull Request Event"] --> B{"Agent evidence present?<br/>1. Protected label: agent-authored<br/>2. Contains .sker/credential.json<br/>3. PR declares Sker-Actor: agent<br/>4. Git commit has Co-authored-by: or Sker-Agent:"}
+    B -- "Yes" --> AGENT["Classified: Agent PR"]
+    B -- "No" --> HUMAN["Classified: Human PR"]
+
+    AGENT --> G1{"Sker Check Exit Code"}
+    HUMAN --> G2{"Sker Check Exit Code"}
+
+    G1 -- "0 (Passed)" --> V["Verify BLAKE3 credential & diff binding"]
+    G1 -- "1 (Deterministic Block / Escalate)" --> BLOCK1["Block Merge"]
+    G1 -- "2 (Pending Semantic / Incomplete)" --> BLOCK2["Block Merge (Missing attestation)"]
+
+    V -- "Valid" --> PASS1["Pass"]
+    V -- "Invalid / Tampered / Escalated" --> BLOCK3["Block Merge (Credential invalid)"]
+
+    G2 -- "0 (Passed)" --> PASS2["Pass"]
+    G2 -- "1 (Deterministic Block)" --> BLOCK4["Block Merge"]
+    G2 -- "2 (Pending Semantic)" --> PASS3["Fail-Open Pass (Human informed decision)"]
 ```
 
-### 退出码裁决矩阵
+### Exit Code Adjudication Matrix
 
-| 检查退出码 | 含义 | Human PR 裁决 | Agent PR 裁决 |
+| Exit Code | Meaning | Human PR Verdict | Agent PR Verdict |
 | :---: | :--- | :---: | :---: |
-| **0** | **Passed**：无违规或全部合规 | ✅ 放行 | ✅ 校验凭据哈希一致后放行 |
-| **1** | **Blocked**：命中硬性确定性 `BLOCK` 规则 | 🛑 **阻断** | 🛑 **阻断** |
-| **2** | **Incomplete**：命中高危语义待确认项 | ⚠️ **Fail-Open 放行** | 🛑 **阻断**（必须附带明确凭据声明） |
-
-> **设计理由**：人类工程师具备工程常识和自担风险能力，遇到软性建议时不阻断日常敏捷合并；而 AI 代理缺乏最终责任主体，必须通过 `sker attest` 显式确认语义合规或由安全人员介入。
+| **0** | **Passed**: Compliant | Pass | Pass after BLAKE3 credential verification |
+| **1** | **Blocked**: Deterministic `BLOCK` rule matched | **Block** | **Block** |
+| **2** | **Incomplete**: High-risk semantic review or unsupported scope | **Fail-Open Pass** | **Block** (requires explicit attestation) |
 
 ---
 
-## 4. SARIF 报告与 GitHub Code Scanning 集成
+## 4. SARIF & GitHub Code Scanning
 
-Action 运行时会自动调用：
+The Action runs:
 ```bash
 sker check --ci --sarif sker-results.sarif --json sker-check-report.json
 ```
 
-若开启了 GitHub Advanced Security，生成的 `sker-results.sarif` 将直接展示在 GitHub PR 的 **Files changed** 审查界面及仓库 **Security → Code scanning alerts** 中，精确高亮违规行号与替代方案。
+When GitHub Advanced Security is enabled, `sker-results.sarif` surfaces inline annotations in PR **Files changed** and **Security → Code scanning alerts**.
 
 ---
 
-## 5. 幂等 PR 合规矩阵评论与自查卡片
+## 5. Idempotent PR Compliance Matrix
 
-Action 会在 PR 下方自动发表或更新带有 `<!-- sker-compliance-matrix -->` 标记的评论：
-- **执行结果总览**：检查状态、变更代码行数、耗时；
-- **命中规则列表**：规则 ID、严重等级、代码位置及推荐方案；
-- **高危语义自查卡片**：列出触发了 `code_signals` 的敏感行片段，供 Reviewer 重点审查。
-- **幂等更新**：后续多次 push 不会反复刷屏，而是就地更新已有评论内容。
+The Action posts or updates a single comment marked with `<!-- sker-compliance-matrix -->`:
+- **Execution Summary**: Status, changed line count, duration;
+- **Matched Rules**: Rule ID, severity, file/line location, and alternatives;
+- **Semantic Review Card**: Highlights `code_signals` snippets for human reviewers;
+- **Idempotent Updates**: Subsequent pushes update the existing comment in place.

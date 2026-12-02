@@ -1,0 +1,37 @@
+schema_version: sker.entry/v1
+rule_id: ts.no-innerhtml-assignment
+version: 1.0.0
+title: Disallow direct innerHTML assignment
+domain: security.xss
+description: Assigning untrusted strings directly to element.innerHTML enables Cross-Site Scripting (XSS).
+rationale: Raw HTML injection executes embedded script payloads in the browser DOM.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.ts"
+    - "**/*.tsx"
+signals:
+  - signal_id: ts-innerhtml-assign
+    languages: [typescript]
+    description: Direct assignment to .innerHTML
+    pattern: "$EL.innerHTML = $VAL"
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: ts-innerhtml-positive
+    polarity: positive
+    path: presets/preset-typescript/fixtures/innerhtml_pos.ts
+    expected: trigger
+  - fixture_id: ts-innerhtml-negative
+    polarity: negative
+    path: presets/preset-typescript/fixtures/innerhtml_neg.ts
+    expected: no_trigger
+compliant_alternatives:
+  - "Use element.textContent for plain text or sanitize markup with DOMPurify before rendering"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["innerHTML", "xss", "dom injection"]
+  keywords: ["typescript", "xss", "dom", "security"]

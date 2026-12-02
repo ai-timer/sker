@@ -1,0 +1,43 @@
+schema_version: sker.entry/v1
+rule_id: go.no-exec-shell-c
+version: 1.0.0
+title: Disallow exec.Command with shell -c invocation
+domain: security.code-execution
+description: Passing commands through sh -c in exec.Command enables OS command injection when arguments include untrusted input.
+rationale: Invoking a shell interpreter expands metacharacters and pipes, turning argument values into executable shell syntax.
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.go"
+detector: |
+  id: go-exec-sh-c
+  language: Go
+  rule:
+    pattern:
+      context: 'func _() { exec.Command("sh", "-c", $CMD) }'
+      selector: call_expression
+signals:
+  - signal_id: go-exec-sh-c
+    languages: [go]
+    description: exec.Command invoking sh -c
+    pattern: 'exec.Command("sh", "-c", $CMD)'
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: exec-shell-positive
+    polarity: positive
+    path: presets/preset-go/fixtures/exec_shell_pos.go
+    expected: trigger
+  - fixture_id: exec-shell-negative
+    polarity: negative
+    path: presets/preset-go/fixtures/exec_shell_neg.go
+    expected: no_trigger
+compliant_alternatives:
+  - "Invoke the target binary directly with explicit argument slices: exec.CommandContext(ctx, bin, arg1, arg2)"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["exec.Command", "command injection", "sh -c", "os/exec"]
+  keywords: ["go", "security", "exec", "injection"]

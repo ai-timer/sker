@@ -1,28 +1,28 @@
 # Security Policy
 
-## 漏洞通报渠道 (Reporting a Vulnerability)
+## Reporting a Vulnerability
 
-如果您在 Sker 中发现了潜在的安全漏洞，请**不要**直接公开发布 Issue。
+If you discover a potential security vulnerability in Sker, please **do not** open a public GitHub Issue.
 
-请通过以下渠道提交漏洞报告：
-- **GitHub Private Vulnerability Reporting**: 在本仓库的 [Security Advisories](https://github.com/ai-timer/sker/security/advisories) 页面创建私密漏洞通报；
-- **维护者邮箱**: `security@ai-timer.org`（或通过安全公告私信维护者）。
+Instead, report it privately via:
+- **GitHub Private Vulnerability Reporting**: Open a draft advisory on the [Security Advisories](https://github.com/ai-timer/sker/security/advisories) page;
+- **Maintainer Email**: `security@ai-timer.org`.
 
-报告应包含重现漏洞的步骤、概念验证代码（PoC）以及潜在影响范围。维护团队将在 48 小时内确认并响应。
+Please include steps to reproduce, a proof-of-concept (PoC) if available, and the potential impact. Maintainers will acknowledge and respond within 48 hours.
 
 ---
 
-## 安全承诺与信任边界 (Security Model & Trust Boundaries)
+## Security Model & Trust Boundaries
 
-Sker 的分层防御设计明确界定了各层级的信任假定：
+Sker's layered defense architecture explicitly separates local efficiency from authoritative enforcement:
 
-### 1. 效率层与权威层的绝对分离
-- **L1（Consult 检索）与 L2（Agent Hook / MCP）属于本地效率层**：旨在尽早为开发者与 Agent 提供反馈、节省上下文，但它们运行在不受信任的本地或客户端环境中。
-- **L3（CI 重算）是不可绕过的唯一权威验证中心**：
-  - CI 绝不盲目信任本地生成的检查结论；
-  - CI 独立检出代码、拉取经签名的权威 Playbook、独立提取 Git diff 并重新计算 AST 规则；
-  - 本地由 Agent 提交的凭据仅用于核验 diff 绑定与语义声明签名，若发现内容不一致则立即阻断。
+### 1. Separation of Efficiency Layer and Authoritative Layer
+- **L1 (Consult Retrieval) and L2 (Agent Hooks / MCP) are untrusted local efficiency layers**: They give developers and agents fast feedback and save context, but run in untrusted client environments.
+- **L3 (CI Recomputation) is the sole authoritative enforcement gate**:
+  - CI never trusts locally generated pass/fail verdicts;
+  - CI independently checks out code, loads signed authoritative playbooks, extracts the Git diff, and recomputes AST rules;
+  - Submitted `.sker/credential.json` files are verified cryptographically for diff binding and semantic declarations, blocking immediately on mismatch.
 
-### 2. 规约包防投毒机制 (Playbook Poisoning Defense)
-- 集中式规则与关键阻断（BLOCK）条目的更改，在组织级需要遵守双人签批机制（Two-person Review / CODEOWNERS 保护）；
-- 确定性规则必须提供经过编译验证的 positive/negative 测试夹具（Fixtures），防止引入宽泛误杀或故意放行的恶意规则。
+### 2. Playbook Anti-Poisoning Defense
+- Changes to centralized playbooks and `BLOCK` rules require two-person review / `CODEOWNERS` protection;
+- Every deterministic rule must ship with both positive and negative fixtures verified by `sker compile` to prevent overly broad false positives or intentionally bypassed rules.

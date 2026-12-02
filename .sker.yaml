@@ -1,7 +1,5 @@
 agents:
-- claude
-- codex
-- antigravity
+- universal
 languages:
 - rust
 rules: []

@@ -1,0 +1,36 @@
+schema_version: sker.entry/v1
+rule_id: py.no-yaml-unsafe-load
+version: 1.0.0
+title: Disallow yaml.load() without SafeLoader
+domain: security.deserialization
+description: Calling yaml.load() with the default loader permits arbitrary Python object construction from YAML tags.
+rationale: Untrusted YAML payloads can instantiate arbitrary classes and execute code via yaml.load().
+severity: BLOCK
+track: deterministic
+scope:
+  include_paths:
+    - "**/*.py"
+signals:
+  - signal_id: py-yaml-load
+    languages: [python]
+    description: Unsafe yaml.load() call without SafeLoader
+    pattern: "yaml.load($DATA)"
+exemptions: []
+overrides: []
+fixtures:
+  - fixture_id: yaml-load-positive
+    polarity: positive
+    path: presets/preset-python/fixtures/yaml_load_pos.py
+    expected: trigger
+  - fixture_id: yaml-load-negative
+    polarity: negative
+    path: presets/preset-python/fixtures/yaml_load_neg.py
+    expected: no_trigger
+compliant_alternatives:
+  - "Use yaml.safe_load(data) or yaml.load(data, Loader=yaml.SafeLoader)"
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: ["yaml.load", "PyYAML", "safe_load", "deserialization"]
+  keywords: ["python", "yaml", "security", "deserialization"]
