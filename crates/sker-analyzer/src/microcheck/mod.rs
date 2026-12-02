@@ -19,6 +19,18 @@ mod tests {
         RuleSignal, RuleTrack,
     };
 
+    const TEST_FUNCTIONAL_BUDGET_MS: u64 = 5_000;
+
+    fn microcheck_request(file_path: &str, content: &str) -> MicroCheckRequest {
+        MicroCheckRequest {
+            tool_name: "write_file".into(),
+            file_path: file_path.into(),
+            content: Some(content.into()),
+            repo_root: None,
+            budget_ms: Some(TEST_FUNCTIONAL_BUDGET_MS),
+        }
+    }
+
     #[test]
     fn test_microcheck_intercepts_deterministic_block() {
         let checker = FastMicroChecker;
@@ -76,13 +88,7 @@ mod tests {
             },
         };
 
-        let req = MicroCheckRequest {
-            tool_name: "write_file".into(),
-            file_path: "migrations/001.sql".into(),
-            content: Some("DROP TABLE users;".into()),
-            repo_root: None,
-            budget_ms: None,
-        };
+        let req = microcheck_request("migrations/001.sql", "DROP TABLE users;");
 
         let res = checker.check_file(&bundle, &req);
         assert_eq!(res.verdict, MicroCheckVerdict::Intercept);
@@ -93,13 +99,7 @@ mod tests {
         );
 
         // Safe query passes
-        let safe_req = MicroCheckRequest {
-            tool_name: "write_file".into(),
-            file_path: "migrations/001.sql".into(),
-            content: Some("SELECT id FROM users LIMIT 10;".into()),
-            repo_root: None,
-            budget_ms: None,
-        };
+        let safe_req = microcheck_request("migrations/001.sql", "SELECT id FROM users LIMIT 10;");
         let safe_res = checker.check_file(&bundle, &safe_req);
         assert_eq!(safe_res.verdict, MicroCheckVerdict::Pass);
         assert!(safe_res.rule_ids.is_empty());

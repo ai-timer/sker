@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Sker CLI: offline-first architectural rule engine and agent gate"
-homepage.workspace = true
+readme = "../../README.md"
+homepage = "https://github.com/ai-timer/sker"
 repository.workspace = true
 
 [lib]

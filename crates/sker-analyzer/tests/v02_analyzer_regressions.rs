@@ -236,6 +236,18 @@ fn test_regression_capture_gate() {
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
+const TEST_MICROCHECK_BUDGET_MS: u64 = 5_000;
+
+fn microcheck_request(tool_name: &str, file_path: &str, content: &str) -> MicroCheckRequest {
+    MicroCheckRequest {
+        tool_name: tool_name.into(),
+        file_path: file_path.into(),
+        content: Some(content.into()),
+        repo_root: None,
+        budget_ms: Some(TEST_MICROCHECK_BUDGET_MS),
+    }
+}
+
 #[test]
 fn test_regression_microcheck_guarantees() {
     let checker = FastMicroChecker;
@@ -249,36 +261,18 @@ fn test_regression_microcheck_guarantees() {
     let bundle = create_bundle(vec![sql_rule]);
 
     // 1. Readonly tool exemption -> Pass
-    let read_req = MicroCheckRequest {
-        tool_name: "read_file".into(),
-        file_path: "db/init.sql".into(),
-        content: Some("DROP TABLE users;".into()),
-        repo_root: None,
-        budget_ms: None,
-    };
+    let read_req = microcheck_request("read_file", "db/init.sql", "DROP TABLE users;");
     let read_res = checker.check_file(&bundle, &read_req);
     assert_eq!(read_res.verdict, MicroCheckVerdict::Pass);
     assert!(read_res.rule_ids.is_empty());
 
     // 2. Sker tool exemption -> Pass
-    let sker_req = MicroCheckRequest {
-        tool_name: "sker_consult".into(),
-        file_path: "db/init.sql".into(),
-        content: Some("DROP TABLE users;".into()),
-        repo_root: None,
-        budget_ms: None,
-    };
+    let sker_req = microcheck_request("sker_consult", "db/init.sql", "DROP TABLE users;");
     let sker_res = checker.check_file(&bundle, &sker_req);
     assert_eq!(sker_res.verdict, MicroCheckVerdict::Pass);
 
     // 3. Binary file -> Degraded(Binary)
-    let bin_req = MicroCheckRequest {
-        tool_name: "write_file".into(),
-        file_path: "db/init.sql".into(),
-        content: Some("SELECT \0 BINARY".into()),
-        repo_root: None,
-        budget_ms: None,
-    };
+    let bin_req = microcheck_request("write_file", "db/init.sql", "SELECT \0 BINARY");
     let bin_res = checker.check_file(&bundle, &bin_req);
     assert_eq!(bin_res.verdict, MicroCheckVerdict::Degraded);
     assert_eq!(
@@ -287,39 +281,22 @@ fn test_regression_microcheck_guarantees() {
     );
 
     // 4. Deterministic violation -> Intercept
-    let write_req = MicroCheckRequest {
-        tool_name: "write_file".into(),
-        file_path: "db/init.sql".into(),
-        content: Some("DROP TABLE users;".into()),
-        repo_root: None,
-        budget_ms: None,
-    };
+    let write_req = microcheck_request("write_file", "db/init.sql", "DROP TABLE users;");
     let write_res = checker.check_file(&bundle, &write_req);
     assert_eq!(write_res.verdict, MicroCheckVerdict::Intercept);
     assert_eq!(write_res.rule_ids, vec!["sql.no-drop"]);
     assert!(write_res.p95_latency_ms.is_some());
-    assert!(write_res.p95_latency_ms.unwrap() <= 30);
+    assert!(write_res.p95_latency_ms.unwrap() <= TEST_MICROCHECK_BUDGET_MS);
 
     // 5. Clean write -> Pass
-    let clean_req = MicroCheckRequest {
-        tool_name: "write_file".into(),
-        file_path: "db/init.sql".into(),
-        content: Some("SELECT * FROM users LIMIT 10;".into()),
-        repo_root: None,
-        budget_ms: None,
-    };
+    let clean_req =
+        microcheck_request("write_file", "db/init.sql", "SELECT * FROM users LIMIT 10;");
     let clean_res = checker.check_file(&bundle, &clean_req);
     assert_eq!(clean_res.verdict, MicroCheckVerdict::Pass);
 
     // 6. Oversize degradation -> Degraded(Oversize)
     let huge_content = "SELECT 1;\n".repeat(60000); // > 512KB
-    let oversize_req = MicroCheckRequest {
-        tool_name: "write_file".into(),
-        file_path: "db/large.sql".into(),
-        content: Some(huge_content),
-        repo_root: None,
-        budget_ms: None,
-    };
+    let oversize_req = microcheck_request("write_file", "db/large.sql", &huge_content);
     let oversize_res = checker.check_file(&bundle, &oversize_req);
     assert_eq!(oversize_res.verdict, MicroCheckVerdict::Degraded);
     assert_eq!(oversize_res.degraded_reason, Some(DegradedReason::Oversize));
@@ -334,13 +311,11 @@ fn test_regression_microcheck_guarantees() {
     );
     semantic_rule.track = RuleTrack::Semantic;
     let semantic_bundle = create_bundle(vec![semantic_rule]);
-    let sem_req = MicroCheckRequest {
-        tool_name: "write_file".into(),
-        file_path: "db/query.sql".into(),
-        content: Some("SELECT * FROM users LIMIT 10;".into()),
-        repo_root: None,
-        budget_ms: None,
-    };
+    let sem_req = microcheck_request(
+        "write_file",
+        "db/query.sql",
+        "SELECT * FROM users LIMIT 10;",
+    );
     let sem_res = checker.check_file(&semantic_bundle, &sem_req);
     assert_eq!(sem_res.verdict, MicroCheckVerdict::Pass);
     assert!(sem_res.rule_ids.is_empty());

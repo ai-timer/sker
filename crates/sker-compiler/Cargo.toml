@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Sker Compiler: rule verification and bundle compiler"
-homepage.workspace = true
 repository.workspace = true
 
 [dependencies]

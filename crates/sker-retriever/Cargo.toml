@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Sker Retriever: lexical and tag-based offline retrieval"
-homepage.workspace = true
 repository.workspace = true
 
 [dependencies]

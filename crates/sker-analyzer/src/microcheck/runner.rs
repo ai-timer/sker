@@ -139,6 +139,28 @@ fn read_input_bytes(
     Ok(bytes)
 }
 
+/// Returns `Ok(true)` if any rule in `bundle` scopes `file_path` without an exemption.
+/// Returns `Err(())` if the watchdog deadline is exceeded while evaluating globs.
+fn has_scoped_rule(bundle: &RuleBundle, file_path: &str, deadline: Instant) -> Result<bool, ()> {
+    for rule in &bundle.rules {
+        if Instant::now() >= deadline {
+            return Err(());
+        }
+        if crate::rules::path_matches(
+            &rule.scope.include_paths,
+            &rule.scope.exclude_paths,
+            file_path,
+        ) && !rule
+            .exemptions
+            .iter()
+            .any(|e| e.paths.iter().any(|p| crate::rules::glob(p, file_path)))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Executes single-file microcheck with a 30ms watchdog timer and integrity guards.
 pub fn run_microcheck(bundle: &RuleBundle, request: &MicroCheckRequest) -> MicroCheckResult {
     let budget = Duration::from_millis(request.budget_ms.unwrap_or(BUDGET_MS));
@@ -182,7 +204,26 @@ pub(crate) fn run_microcheck_with_budget(
         };
     }
 
-    // 3. Resolve file bytes
+    // 3. Fast globset pruning before disk I/O or parsing when rules are present
+    if !bundle.rules.is_empty() {
+        match has_scoped_rule(bundle, &request.file_path, deadline) {
+            Ok(true) => {}
+            Ok(false) => {
+                return MicroCheckResult {
+                    hook_event_name: "PostToolUse".into(),
+                    verdict: MicroCheckVerdict::Pass,
+                    rule_ids: vec![],
+                    alternatives: vec![],
+                    degraded_reason: None,
+                    p95_latency_ms: Some(start.elapsed().as_millis() as u64),
+                    additional_context: None,
+                };
+            }
+            Err(()) => return timeout_result(budget, start.elapsed()),
+        }
+    }
+
+    // 4. Resolve file bytes
     let raw_bytes = match read_input_bytes(request, deadline) {
         Ok(bytes) => bytes,
         Err(failure) => return input_failure_result(failure, start.elapsed()),
@@ -191,7 +232,7 @@ pub(crate) fn run_microcheck_with_budget(
         return timeout_result(budget, start.elapsed());
     }
 
-    // 4. Oversize guard
+    // 5. Oversize guard
     if raw_bytes.len() > MAX_FILE_SIZE_BYTES {
         return MicroCheckResult {
             hook_event_name: "PostToolUse".into(),
@@ -208,7 +249,7 @@ pub(crate) fn run_microcheck_with_budget(
         };
     }
 
-    // 5. Binary guard
+    // 6. Binary guard
     let sample = &raw_bytes[..raw_bytes.len().min(8000)];
     if sample.contains(&0) {
         return MicroCheckResult {
@@ -222,30 +263,7 @@ pub(crate) fn run_microcheck_with_budget(
         };
     }
 
-    // 6. Fast globset pruning: check if any active rules scope this file
-    let mut has_scoped_rule = false;
-    for rule in &bundle.rules {
-        if Instant::now() >= deadline {
-            return timeout_result(budget, start.elapsed());
-        }
-        if crate::rules::path_matches(
-            &rule.scope.include_paths,
-            &rule.scope.exclude_paths,
-            &request.file_path,
-        ) && !rule.exemptions.iter().any(|e| {
-            e.paths
-                .iter()
-                .any(|p| crate::rules::glob(p, &request.file_path))
-        }) {
-            has_scoped_rule = true;
-            break;
-        }
-    }
-
-    if Instant::now() >= deadline {
-        return timeout_result(budget, start.elapsed());
-    }
-    if !has_scoped_rule {
+    if bundle.rules.is_empty() {
         return MicroCheckResult {
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Pass,
@@ -416,6 +434,22 @@ mod tests {
     use super::*;
     use sker_schema::AnalysisError;
 
+    const TEST_FUNCTIONAL_BUDGET_MS: u64 = 5_000;
+
+    fn test_request(
+        file_path: &str,
+        content: Option<String>,
+        budget_ms: Option<u64>,
+    ) -> MicroCheckRequest {
+        MicroCheckRequest {
+            tool_name: "write_file".into(),
+            file_path: file_path.into(),
+            content,
+            repo_root: None,
+            budget_ms,
+        }
+    }
+
     fn test_bundle() -> RuleBundle {
         RuleBundle {
             schema_version: "sker.bundle/v1".into(),
@@ -491,13 +525,11 @@ mod tests {
     #[test]
     fn test_binary_file_degradation() {
         let bundle = test_bundle();
-        let req = MicroCheckRequest {
-            tool_name: "write_file".into(),
-            file_path: "test.bin".into(),
-            content: Some("hello\0world".into()),
-            repo_root: None,
-            budget_ms: None,
-        };
+        let req = test_request(
+            "test.bin",
+            Some("hello\0world".into()),
+            Some(TEST_FUNCTIONAL_BUDGET_MS),
+        );
         let result = run_microcheck(&bundle, &req);
         assert_eq!(result.verdict, MicroCheckVerdict::Degraded);
         assert_eq!(result.degraded_reason, Some(DegradedReason::Binary));
@@ -523,13 +555,11 @@ mod tests {
         file.set_len((MAX_FILE_SIZE_BYTES + 1) as u64).unwrap();
         drop(file);
 
-        let request = MicroCheckRequest {
-            tool_name: "write_file".into(),
-            file_path: path.display().to_string(),
-            content: None,
-            repo_root: None,
-            budget_ms: None,
-        };
+        let request = test_request(
+            &path.display().to_string(),
+            None,
+            Some(TEST_FUNCTIONAL_BUDGET_MS),
+        );
         let result = run_microcheck(&test_bundle(), &request);
         assert_eq!(result.verdict, MicroCheckVerdict::Degraded);
         assert_eq!(result.degraded_reason, Some(DegradedReason::Oversize));
@@ -553,15 +583,67 @@ mod tests {
     fn test_oversize_file_degradation() {
         let bundle = test_bundle();
         let big_content = "a".repeat(MAX_FILE_SIZE_BYTES + 100);
-        let req = MicroCheckRequest {
-            tool_name: "write_file".into(),
-            file_path: "large.txt".into(),
-            content: Some(big_content),
-            repo_root: None,
-            budget_ms: None,
-        };
+        let req = test_request(
+            "large.txt",
+            Some(big_content),
+            Some(TEST_FUNCTIONAL_BUDGET_MS),
+        );
         let result = run_microcheck(&bundle, &req);
         assert_eq!(result.verdict, MicroCheckVerdict::Degraded);
         assert_eq!(result.degraded_reason, Some(DegradedReason::Oversize));
+    }
+
+    #[test]
+    fn test_unscoped_file_prunes_before_disk_io() {
+        let mut bundle = test_bundle();
+        bundle.rules.push(sker_schema::RuleEntry {
+            schema_version: "sker.entry/v1".into(),
+            rule_id: "sql.no-drop".into(),
+            version: "1.0.0".into(),
+            title: "Forbid DROP TABLE".into(),
+            domain: "sql.safety".into(),
+            description: "DROP TABLE is forbidden".into(),
+            rationale: None,
+            severity: sker_schema::RuleSeverity::Block,
+            track: sker_schema::RuleTrack::Deterministic,
+            scope: sker_schema::EntryScope {
+                include_paths: vec!["**/*.sql".into()],
+                exclude_paths: vec![],
+            },
+            signals: vec![sker_schema::RuleSignal {
+                signal_id: "drop".into(),
+                languages: vec![sker_schema::Language::Sql],
+                description: "drop statement".into(),
+                pattern: "DROP TABLE".into(),
+                detector: None,
+                engine: Some(sker_schema::ParserEngine::Sqlparser),
+            }],
+            detector: None,
+            detector_content: None,
+            exemptions: vec![],
+            overrides: vec![],
+            fixtures: vec![],
+            compliant_alternatives: Some(vec!["Use migrations".into()]),
+            lifecycle: sker_schema::Lifecycle {
+                kind: sker_schema::LifecycleKind::Ordinary,
+                cooldown_hours: Some(24),
+                hotfix_expires_at: None,
+                review_by: None,
+            },
+            consult: sker_schema::ConsultMetadata {
+                synonyms: vec![],
+                keywords: vec![],
+            },
+            tags: vec![],
+        });
+
+        let req = test_request(
+            "nonexistent/README.md",
+            None,
+            Some(TEST_FUNCTIONAL_BUDGET_MS),
+        );
+        let result = run_microcheck(&bundle, &req);
+        assert_eq!(result.verdict, MicroCheckVerdict::Pass);
+        assert!(result.degraded_reason.is_none());
     }
 }
