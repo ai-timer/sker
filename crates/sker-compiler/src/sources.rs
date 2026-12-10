@@ -46,7 +46,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
@@ -56,7 +56,7 @@ fn yaml<T: for<'de> Deserialize<'de>>(bytes: &[u8], path: &Path) -> Result<T, Co
     })
 }
 
-fn resolve_repo_path(root: &Path, relative: &str) -> Result<PathBuf, CompileError> {
+pub(crate) fn resolve_repo_path(root: &Path, relative: &str) -> Result<PathBuf, CompileError> {
     let normalized =
         normalize_repo_path(relative).map_err(|error| CompileError::SourceUnavailable {
             source_id: error.to_string(),

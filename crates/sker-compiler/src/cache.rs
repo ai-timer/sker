@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use sker_schema::{CachedArchiveMeta, RepoPath, SyncError, normalize_repo_path};
+use sker_schema::{CachedArchiveMeta, CompileError, RepoPath, SyncError, normalize_repo_path};
 use std::{
     collections::HashSet,
     fs::{self, File},
@@ -347,9 +347,127 @@ pub fn prune_cache_dirs(
     Ok(pruned)
 }
 
+pub const BUNDLE_ARCHIVE_FILE: &str = "bundle.rkyv";
+pub const BUNDLE_HASH_FILE: &str = "bundle.sha256";
+pub const BUNDLE_FINGERPRINT_FILE: &str = "bundle.fingerprint";
+
+const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Header-first view of the locally cached bundle under `.sker/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BundleCacheState {
+    /// `.sker/bundle.rkyv` or `.sker/bundle.sha256` is absent.
+    Missing,
+    /// The archive exists but cannot be trusted: legacy/incompatible header,
+    /// corrupt length, failed payload verification, or sidecar mismatch.
+    RebuildRequired {
+        reason: String,
+    },
+    Ready(sker_schema::RuleBundle),
+}
+
+/// Reads `.sker/bundle.rkyv` and its hash sidecar, validating the 16-byte header
+/// before any `rkyv` access.
+pub fn read_cached_bundle(bundle_dir: &Path) -> Result<BundleCacheState, CompileError> {
+    let archive_path = bundle_dir.join(BUNDLE_ARCHIVE_FILE);
+    let hash_path = bundle_dir.join(BUNDLE_HASH_FILE);
+    let Some(bytes) = read_regular_file(&archive_path)? else {
+        return Ok(BundleCacheState::Missing);
+    };
+    let Some(recorded) = read_regular_file(&hash_path)? else {
+        return Ok(BundleCacheState::Missing);
+    };
+
+    match sker_schema::BundleBinaryHeader::parse_prefix(&bytes) {
+        sker_schema::BundleHeaderStatus::LegacyOrMissing => {
+            return Ok(BundleCacheState::RebuildRequired {
+                reason: "bundle.rkyv has no v0.3 SKER header (legacy v0.2 cache)".into(),
+            });
+        }
+        sker_schema::BundleHeaderStatus::IncompatibleVersion {
+            found_format,
+            found_schema,
+        } => {
+            return Ok(BundleCacheState::RebuildRequired {
+                reason: format!(
+                    "incompatible bundle header (format {found_format}, schema {found_schema})"
+                ),
+            });
+        }
+        sker_schema::BundleHeaderStatus::CorruptLength {
+            expected_total,
+            actual_total,
+        } => {
+            return Ok(BundleCacheState::RebuildRequired {
+                reason: format!(
+                    "corrupt bundle length: header declares {expected_total} bytes, file holds {actual_total}"
+                ),
+            });
+        }
+        sker_schema::BundleHeaderStatus::Valid(_) => {}
+    }
+
+    let bundle = match sker_schema::decode_bundle_with_header(&bytes) {
+        Ok(bundle) => bundle,
+        Err(error) => {
+            return Ok(BundleCacheState::RebuildRequired {
+                reason: format!("bundle payload failed verification: {error}"),
+            });
+        }
+    };
+
+    let recorded =
+        String::from_utf8(recorded).map_err(|error| CompileError::BundleSerialization {
+            detail: format!("invalid {}: {error}", hash_path.display()),
+        })?;
+    let recorded = sker_schema::HashDigest::new(recorded.trim().to_string()).map_err(|error| {
+        CompileError::BundleSerialization {
+            detail: format!("invalid {}: {error}", hash_path.display()),
+        }
+    })?;
+    if recorded.as_str() != bundle.bundle_sha256 {
+        return Ok(BundleCacheState::RebuildRequired {
+            reason: format!(
+                "bundle.sha256 sidecar mismatch: recorded {}, bundle holds {}",
+                recorded, bundle.bundle_sha256
+            ),
+        });
+    }
+
+    Ok(BundleCacheState::Ready(bundle))
+}
+
+fn read_regular_file(path: &Path) -> Result<Option<Vec<u8>>, CompileError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(CompileError::BundleSerialization {
+                detail: format!("checking {}: {error}", path.display()),
+            });
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(CompileError::BundleSerialization {
+            detail: format!("not a regular file: {}", path.display()),
+        });
+    }
+    if metadata.len() > MAX_BUNDLE_BYTES {
+        return Err(CompileError::BundleSerialization {
+            detail: format!("{} exceeds {MAX_BUNDLE_BYTES} bytes", path.display()),
+        });
+    }
+    fs::read(path)
+        .map(Some)
+        .map_err(|error| CompileError::BundleSerialization {
+            detail: format!("reading {}: {error}", path.display()),
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sker_schema::{BundleBinaryHeader, BundleHeaderStatus};
 
     #[test]
     fn test_content_hash_preserves_manifest_rule_order_and_file_layout_semantics() {
@@ -445,5 +563,131 @@ mod tests {
         assert!(!dir2.exists());
 
         let _ = fs::remove_dir_all(&cache_root);
+    }
+
+    fn sample_bundle() -> sker_schema::RuleBundle {
+        let digest = sker_schema::compute_bundle_sha256(&[], &[]).expect("empty bundle digest");
+        sker_schema::RuleBundle {
+            schema_version: "sker.bundle/v1".into(),
+            bundle_id: digest.clone(),
+            bundle_sha256: digest,
+            sources: vec![],
+            rules: vec![],
+            metadata: sker_schema::BundleMetadata {
+                created_at: sker_schema::Timestamp::from_unix_secs(0).expect("epoch"),
+                compiler_version: "test".into(),
+            },
+        }
+    }
+
+    fn bundle_dir(label: &str) -> PathBuf {
+        let unique_id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sker_bundle_header_{label}_{unique_id}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_bundle(dir: &Path, bytes: &[u8], sidecar: &str) {
+        fs::write(dir.join(BUNDLE_ARCHIVE_FILE), bytes).unwrap();
+        fs::write(dir.join(BUNDLE_HASH_FILE), sidecar).unwrap();
+    }
+
+    #[test]
+    fn bundle_header_valid_archive_is_ready() {
+        let dir = bundle_dir("valid");
+        let bundle = sample_bundle();
+        let bytes = sker_schema::encode_bundle_with_header(&bundle).unwrap();
+        write_bundle(&dir, &bytes, &format!("{}\n", bundle.bundle_sha256));
+
+        match read_cached_bundle(&dir).unwrap() {
+            BundleCacheState::Ready(decoded) => assert_eq!(decoded, bundle),
+            other => panic!("expected a verified bundle, got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bundle_header_legacy_archive_requires_rebuild() {
+        let dir = bundle_dir("legacy");
+        let bundle = sample_bundle();
+        let payload = sker_schema::archive_bundle(&bundle).unwrap();
+        assert_eq!(
+            BundleBinaryHeader::parse_prefix(payload.as_slice()),
+            BundleHeaderStatus::LegacyOrMissing
+        );
+        write_bundle(
+            &dir,
+            payload.as_slice(),
+            &format!("{}\n", bundle.bundle_sha256),
+        );
+
+        match read_cached_bundle(&dir).unwrap() {
+            BundleCacheState::RebuildRequired { reason } => assert!(reason.contains("SKER header")),
+            other => panic!("expected a rebuild request, got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bundle_header_incompatible_version_requires_rebuild() {
+        let dir = bundle_dir("incompatible");
+        let bundle = sample_bundle();
+        let mut bytes = sker_schema::encode_bundle_with_header(&bundle).unwrap();
+        bytes[4] = 99;
+        write_bundle(&dir, &bytes, &format!("{}\n", bundle.bundle_sha256));
+
+        match read_cached_bundle(&dir).unwrap() {
+            BundleCacheState::RebuildRequired { reason } => {
+                assert!(reason.contains("incompatible bundle header"), "{reason}");
+            }
+            other => panic!("expected a rebuild request, got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bundle_header_corrupt_length_requires_rebuild() {
+        let dir = bundle_dir("corrupt");
+        let bundle = sample_bundle();
+        let bytes = sker_schema::encode_bundle_with_header(&bundle).unwrap();
+        write_bundle(
+            &dir,
+            &bytes[..bytes.len() - 1],
+            &format!("{}\n", bundle.bundle_sha256),
+        );
+
+        match read_cached_bundle(&dir).unwrap() {
+            BundleCacheState::RebuildRequired { reason } => {
+                assert!(reason.contains("corrupt bundle length"), "{reason}");
+            }
+            other => panic!("expected a rebuild request, got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bundle_header_sidecar_mismatch_requires_rebuild() {
+        let dir = bundle_dir("sidecar");
+        let bundle = sample_bundle();
+        let bytes = sker_schema::encode_bundle_with_header(&bundle).unwrap();
+        write_bundle(&dir, &bytes, &format!("{}\n", "0".repeat(64)));
+
+        match read_cached_bundle(&dir).unwrap() {
+            BundleCacheState::RebuildRequired { reason } => {
+                assert!(reason.contains("sidecar mismatch"), "{reason}");
+            }
+            other => panic!("expected a rebuild request, got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bundle_header_absent_archive_is_missing() {
+        let dir = bundle_dir("missing");
+        assert_eq!(read_cached_bundle(&dir).unwrap(), BundleCacheState::Missing);
+        let _ = fs::remove_dir_all(dir);
     }
 }

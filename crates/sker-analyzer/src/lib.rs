@@ -9,16 +9,36 @@ pub mod microcheck;
 mod replay;
 mod rules;
 mod sarif;
+mod scope;
 mod signals;
 
 use sker_schema::{
     AnalysisError, AnalysisRequest, CaptureEngine, CaptureError, CaptureInput, CaptureReport,
     CheckReport, CheckStatus, DiffAnalyzer, MicroCheckRequest, MicroCheckResult, MicroChecker,
-    RuleBundle,
+    MonorepoScope, RuleBundle,
 };
+
+use crate::scope::ScopeBasis;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Analyzer;
+
+impl Analyzer {
+    /// Analyzes against the rule roots discovered for a Monorepo workspace so a
+    /// subdirectory invocation matches files identically to a `--repo` run.
+    pub fn analyze_with_scope(
+        &self,
+        bundle: &RuleBundle,
+        request: &AnalysisRequest,
+        scope: &MonorepoScope,
+    ) -> Result<CheckReport, AnalysisError> {
+        analyze_report(
+            bundle,
+            request,
+            &ScopeBasis::from_scope(scope, &request.repository_root),
+        )
+    }
+}
 
 impl DiffAnalyzer for Analyzer {
     fn analyze(
@@ -26,28 +46,40 @@ impl DiffAnalyzer for Analyzer {
         bundle: &RuleBundle,
         request: &AnalysisRequest,
     ) -> Result<CheckReport, AnalysisError> {
-        bundle
-            .validate()
-            .map_err(|e| AnalysisError::RuleEvaluation {
-                rule_id: "<bundle>".into(),
-                detail: e.to_string(),
-            })?;
-        let mut report = rules::analyze(bundle, request)?;
-        report.bundle_sha256 = bundle.bundle_sha256.clone();
-        report.diff_tree_hash = sker_schema::compute_diff_tree_hash(&request.diff);
-        report.status = if !report.analysis.complete {
-            CheckStatus::Incomplete
-        } else if report
-            .findings
-            .iter()
-            .any(|f| f.disposition == sker_schema::FindingDisposition::Blocked)
-        {
-            CheckStatus::Blocked
-        } else {
-            CheckStatus::Passed
-        };
-        Ok(report)
+        analyze_report(
+            bundle,
+            request,
+            &ScopeBasis::from_repository_root(&request.repository_root),
+        )
     }
+}
+
+fn analyze_report(
+    bundle: &RuleBundle,
+    request: &AnalysisRequest,
+    basis: &ScopeBasis,
+) -> Result<CheckReport, AnalysisError> {
+    bundle
+        .validate()
+        .map_err(|e| AnalysisError::RuleEvaluation {
+            rule_id: "<bundle>".into(),
+            detail: e.to_string(),
+        })?;
+    let mut report = rules::analyze_with_basis(bundle, request, basis, None)?;
+    report.bundle_sha256 = bundle.bundle_sha256.clone();
+    report.diff_tree_hash = sker_schema::compute_diff_tree_hash(&request.diff);
+    report.status = if !report.analysis.complete {
+        CheckStatus::Incomplete
+    } else if report
+        .findings
+        .iter()
+        .any(|f| f.disposition == sker_schema::FindingDisposition::Blocked)
+    {
+        CheckStatus::Blocked
+    } else {
+        CheckStatus::Passed
+    };
+    Ok(report)
 }
 
 impl CaptureEngine for Analyzer {
@@ -83,7 +115,7 @@ pub use diff::{
 };
 pub use microcheck::FastMicroChecker;
 pub use replay::{ReplayCommit, replay};
-pub use rules::generate_baseline;
+pub use rules::{generate_baseline, generate_baseline_with_scope};
 pub use sarif::{SARIF_VERSION, sarif_document};
 
 #[cfg(test)]

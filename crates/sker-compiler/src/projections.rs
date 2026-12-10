@@ -212,6 +212,111 @@ pub fn write_projections(
     })
 }
 
+/// Reads the agents enabled by a repository's `.sker.yaml`.
+///
+/// Defaults to the universal preset when the file is absent, unreadable or lists
+/// no recognised agent.
+pub fn read_configured_agents(repo_root: &Path) -> Vec<AgentConfig> {
+    let config_path = repo_root.join(sker_schema::REPOSITORY_CONFIG_FILE);
+    let fallback = || vec![AgentConfig::Preset("universal".into())];
+    let Ok(bytes) = fs::read(&config_path) else {
+        return fallback();
+    };
+    let Ok(document) = serde_yaml_ng::from_slice::<serde_yaml_ng::Value>(&bytes) else {
+        return fallback();
+    };
+    let Some(sequence) = document
+        .get("agents")
+        .or_else(|| document.get("integrations"))
+        .or_else(|| document.get("hosts"))
+        .and_then(|value| value.as_sequence())
+    else {
+        return fallback();
+    };
+    let agents: Vec<AgentConfig> = sequence
+        .iter()
+        .filter_map(|item| serde_yaml_ng::from_value::<AgentConfig>(item.clone()).ok())
+        .collect();
+    if agents.is_empty() {
+        return fallback();
+    }
+    agents
+}
+
+/// Reports every projection path whose on-disk content differs from what
+/// `write_projections` would produce, without writing anything.
+pub fn detect_projection_drift(
+    bundle: &RuleBundle,
+    root: impl AsRef<Path>,
+    agents: &[AgentConfig],
+) -> Result<Vec<String>, std::io::Error> {
+    let root = root.as_ref();
+    let projection = project_guidance(bundle, root)?;
+    let block = managed_block(bundle);
+
+    let mut targets: Vec<String> = vec!["AGENTS.md".into()];
+    for agent in agents {
+        let rules_file = agent.rules_file();
+        if !targets.iter().any(|target| target == &rules_file) {
+            targets.push(rules_file);
+        }
+    }
+
+    let mut drift = Vec::new();
+    for relative in targets {
+        let path = projection_path(root, &relative)?;
+        let existing = fs::read_to_string(&path).unwrap_or_default();
+        if replace_managed(&existing, &block) != existing {
+            drift.push(relative);
+        }
+    }
+
+    for (relative, content) in &projection.skills {
+        let path = projection_path(root, relative)?;
+        match fs::read_to_string(&path) {
+            Ok(existing) if &existing == content => {}
+            _ => drift.push(relative.clone()),
+        }
+    }
+
+    let active_skill_dirs: std::collections::BTreeSet<String> = bundle
+        .rules
+        .iter()
+        .map(|rule| format!("sker-{}", rule.domain.replace(['/', '.', '_'], "-")))
+        .collect();
+    for skills_dir_rel in [".agents/skills", ".agent/skills"] {
+        let dir = projection_path(root, skills_dir_rel)?;
+        let Ok(metadata) = fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("skills directory contains a symlink: {}", dir.display()),
+            ));
+        }
+        if !metadata.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(&dir)?.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if name.starts_with("sker-") && !active_skill_dirs.contains(name) {
+                drift.push(format!("{skills_dir_rel}/{name}"));
+            }
+        }
+    }
+
+    drift.sort();
+    drift.dedup();
+    Ok(drift)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +458,42 @@ mod tests {
         )];
         write_projections(&bundle, &repo, &agents).unwrap();
         assert!(repo.join(".custom/rules.md").exists());
+        let _ = fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn projection_drift_is_reported_without_writing() {
+        let temp =
+            std::env::temp_dir().join(format!("sker-test-projection-drift-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp);
+        fs::create_dir_all(&temp).unwrap();
+        let bundle = make_test_bundle(&["active-domain"]);
+        write_projections(&bundle, &temp, &[]).unwrap();
+        assert_eq!(
+            detect_projection_drift(&bundle, &temp, &[]).unwrap(),
+            Vec::<String>::new()
+        );
+
+        let agents_md = temp.join("AGENTS.md");
+        fs::write(&agents_md, "hand edited\n").unwrap();
+        assert_eq!(
+            detect_projection_drift(&bundle, &temp, &[]).unwrap(),
+            vec!["AGENTS.md".to_string()]
+        );
+        assert_eq!(fs::read_to_string(&agents_md).unwrap(), "hand edited\n");
+
+        fs::create_dir_all(temp.join(".agents/skills/sker-obsolete-domain")).unwrap();
+        let mut drift = detect_projection_drift(&bundle, &temp, &[]).unwrap();
+        drift.sort();
+        assert_eq!(
+            drift,
+            vec![
+                ".agents/skills/sker-obsolete-domain".to_string(),
+                "AGENTS.md".to_string(),
+            ]
+        );
+        assert!(temp.join(".agents/skills/sker-obsolete-domain").is_dir());
+
         let _ = fs::remove_dir_all(temp);
     }
 
