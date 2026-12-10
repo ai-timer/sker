@@ -12,6 +12,7 @@ use sker_schema::{
 };
 
 const MICROCHECK_BUDGET_MS: u64 = 30;
+const TEST_FUNCTIONAL_BUDGET_MS: u64 = 5_000;
 
 fn base_rule(rule_id: &str, include: &[&str], exclude: &[&str], exempt: &[&str]) -> RuleEntry {
     RuleEntry {
@@ -151,13 +152,13 @@ fn rule_ids(report: &CheckReport) -> Vec<String> {
     ids
 }
 
-fn microcheck_request(file_path: &str, content: &str) -> MicroCheckRequest {
+fn microcheck_request(file_path: &str, content: &str, budget_ms: u64) -> MicroCheckRequest {
     MicroCheckRequest {
         tool_name: "write_file".into(),
         file_path: file_path.into(),
         content: Some(content.into()),
         repo_root: Some("/repo".into()),
-        budget_ms: Some(MICROCHECK_BUDGET_MS),
+        budget_ms: Some(budget_ms),
     }
 }
 
@@ -355,7 +356,11 @@ fn microcheck_source_roots_intercept_subpackage_rules() {
         &[],
     )]);
     let scope = scope(Path::new("/repo"), Path::new("/repo/apps/web"));
-    let request = microcheck_request("apps/web/migrations/001.sql", "DROP TABLE users;");
+    let request = microcheck_request(
+        "apps/web/migrations/001.sql",
+        "DROP TABLE users;",
+        TEST_FUNCTIONAL_BUDGET_MS,
+    );
 
     let scoped = FastMicroChecker.check_file_with_scope(&bundle, &request, &scope);
     assert_eq!(scoped.verdict, MicroCheckVerdict::Intercept);
@@ -369,7 +374,11 @@ fn microcheck_source_roots_intercept_subpackage_rules() {
 #[test]
 fn microcheck_auto_compiled_is_stamped_outside_the_watchdog_budget() {
     let bundle = bundle(vec![sql_rule("sql.no-drop", &["**/*.sql"], &[], &[])]);
-    let request = microcheck_request("apps/web/migrations/001.sql", "DROP TABLE users;");
+    let request = microcheck_request(
+        "apps/web/migrations/001.sql",
+        "DROP TABLE users;",
+        MICROCHECK_BUDGET_MS,
+    );
     let outcome = AutoCompileOutcome {
         auto_compiled: true,
         hydrated_remote_sources: 0,
@@ -426,7 +435,11 @@ fn microcheck_source_roots_accept_repository_relative_and_absolute_paths() {
     )]);
     let scope = scope(Path::new("/repo"), Path::new("/repo/apps/web"));
 
-    let active_root_relative = microcheck_request("migrations/001.sql", "DROP TABLE users;");
+    let active_root_relative = microcheck_request(
+        "migrations/001.sql",
+        "DROP TABLE users;",
+        TEST_FUNCTIONAL_BUDGET_MS,
+    );
     let scoped = FastMicroChecker.check_file_with_scope(&bundle, &active_root_relative, &scope);
     assert_eq!(scoped.verdict, MicroCheckVerdict::Intercept);
 

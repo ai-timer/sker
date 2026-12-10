@@ -579,10 +579,16 @@ fn init_without_agent_flag_keeps_minimal_set_even_with_populated_home() {
 fn ci_check_writes_both_reports_and_returns_incomplete_exit_code() {
     let repo = root();
     fs::create_dir_all(repo.join(".sker/rules")).unwrap();
+    fs::create_dir_all(repo.join(".sker/detectors")).unwrap();
     fs::create_dir_all(repo.join("services/payments")).unwrap();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/sample-playbook/rules/go-no-logging.yaml");
     fs::copy(source, repo.join(".sker/rules/go-no-logging.yaml")).unwrap();
+    // The rule references `detectors/go-no-logging.yaml`; compile must embed it
+    // so the published bundle stays self-contained.
+    let detector = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/sample-playbook/detectors/go-no-logging.yaml");
+    fs::copy(detector, repo.join(".sker/detectors/go-no-logging.yaml")).unwrap();
     // Only rule-scoped unsupported files may trigger incomplete; give `.bin`
     // an active deterministic rule scope.
     fs::write(repo.join(".sker/rules/bin-scope.yaml"), BIN_SCOPE_RULE).unwrap();
@@ -667,10 +673,16 @@ fn ci_check_writes_both_reports_and_returns_incomplete_exit_code() {
 fn baseline_anchors_survive_line_shifts_when_header_lines_added() {
     let repo = root();
     fs::create_dir_all(repo.join(".sker/rules")).unwrap();
+    fs::create_dir_all(repo.join(".sker/detectors")).unwrap();
     fs::create_dir_all(repo.join("services/payments")).unwrap();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/sample-playbook/rules/go-no-logging.yaml");
     fs::copy(source, repo.join(".sker/rules/go-no-logging.yaml")).unwrap();
+    // The rule references `detectors/go-no-logging.yaml`; compile must embed it
+    // so the published bundle stays self-contained.
+    let detector = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/sample-playbook/detectors/go-no-logging.yaml");
+    fs::copy(detector, repo.join(".sker/detectors/go-no-logging.yaml")).unwrap();
     let file = repo.join("services/payments/main.go");
     fs::write(
         &file,
@@ -805,10 +817,16 @@ fn baseline_anchors_survive_line_shifts_when_header_lines_added() {
 fn baseline_prune_removes_resolved_violations() {
     let repo = root();
     fs::create_dir_all(repo.join(".sker/rules")).unwrap();
+    fs::create_dir_all(repo.join(".sker/detectors")).unwrap();
     fs::create_dir_all(repo.join("services/payments")).unwrap();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/sample-playbook/rules/go-no-logging.yaml");
     fs::copy(source, repo.join(".sker/rules/go-no-logging.yaml")).unwrap();
+    // The rule references `detectors/go-no-logging.yaml`; compile must embed it
+    // so the published bundle stays self-contained.
+    let detector = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/sample-playbook/detectors/go-no-logging.yaml");
+    fs::copy(detector, repo.join(".sker/detectors/go-no-logging.yaml")).unwrap();
     let file = repo.join("services/payments/main.go");
     fs::write(
         &file,
