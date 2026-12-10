@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sker.dev/contracts/cli-ci/v1.1.json",
-  "title": "Sker CLI CI contract (v0.2)",
-  "contract_version": "1.1.0",
-  "description": "Backward-compatible extension of cli-ci/v1. The frozen `sker check --ci` invocation, exit codes, atomic output rule, and CheckReport schema are unchanged. v1.1 adds escalate adjudication binding verification (US9) and the v0.2 command surface.",
+  "$id": "https://sker.dev/contracts/cli-ci/v1.2.json",
+  "title": "Sker CLI CI contract (v0.3)",
+  "contract_version": "1.2.0",
+  "description": "Backward-compatible extension of cli-ci/v1.1. The frozen `sker check --ci` invocation, exit codes, atomic output rule, CheckReport schema, and v0.2 adjudication/commands are unchanged. v1.2 adds `sker compile --check`, `--no-auto-compile`, `min_version` guard, and `auto_compiled` diagnostic isolation.",
   "command": {
     "argv": ["sker", "check", "--ci", "--sarif", "<path>", "--json", "<path>"],
     "options": {
@@ -151,5 +151,32 @@
       {"command": "sker governance sync", "milestone": "v0.2.1", "input": "Ledger health endpoint + playbook repo platform credentials", "result": "Idempotent downgrade/review/archive candidate PRs with evidence; unreachable Ledger is a reported skip; agent never merges."},
       {"command": "sker verify-credential --adjudications ... --pr-context ...", "milestone": "v0.2.1", "input": "see adjudication_verification", "result": "Escalate release only via verified non-author adjudications bound to current head_sha."}
     ]
+  },
+  "v03_commands": {
+    "compile_check": {
+      "argv": ["sker", "compile", "--check"],
+      "mutates_workspace": false,
+      "exit_codes": {
+        "0": "Compiled bundle is fresh and verified, and Git-tracked projections (AGENTS.md / SKILL.md) have zero drift.",
+        "1": "Projection drift or bundle staleness/mismatch detected; offending file paths are printed to stderr without modifying any file.",
+        "2": "Invalid configuration, min_version mismatch, or I/O error."
+      }
+    },
+    "no_auto_compile_flag": {
+      "flag": "--no-auto-compile",
+      "applies_to": ["check", "consult", "search", "hook", "mcp"],
+      "behavior": "Disables implicit Auto-Compile. Missing, stale, legacy-headerless, or version-mismatched bundle.rkyv immediately fails with exit code 2 and instructs user to run `sker compile`."
+    },
+    "min_version_guard": {
+      "sources": [".sker.yaml (min_version)", ".sker-version"],
+      "conflict_resolution": "Stricter (higher SemVer) wins with a warning naming both sources.",
+      "exit_code_on_mismatch": 2
+    },
+    "hook_post_tool_use_isolation": {
+      "auto_compiled_field": {
+        "type": "boolean",
+        "description": "True when Auto-Compile ran prior to the 30ms MicroChecker watchdog timer. Lock wait and compile duration do not count against the 30ms single-file check budget."
+      }
+    }
   }
 }

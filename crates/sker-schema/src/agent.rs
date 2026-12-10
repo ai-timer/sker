@@ -115,3 +115,42 @@ pub fn find_agent_preset(name: &str) -> Option<&'static AgentPreset> {
         .iter()
         .find(|p| p.name.eq_ignore_ascii_case(name))
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WrapperMissingPolicy {
+    #[default]
+    Strict,
+    Skip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WrapperConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_version: Option<String>,
+    #[serde(default)]
+    pub missing_policy: WrapperMissingPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_dir_template: Option<String>,
+}
+
+pub type WrapperPolicy = WrapperConfig;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookManager {
+    Husky,
+    Lefthook,
+    PreCommit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct EcosystemProfile {
+    pub has_package_json: bool,
+    pub uses_npm_sker: bool,
+    pub has_pyproject_toml: bool,
+    pub has_cargo_toml: bool,
+    #[serde(default)]
+    pub hook_managers: Vec<HookManager>,
+    pub has_wrapper: bool,
+}

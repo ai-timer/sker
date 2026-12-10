@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sker.dev/schemas/playbook-config/v1.1.json",
+  "title": "Sker Playbook Config (.sker.yaml) v0.3",
+  "description": "Repository and Monorepo sub-package `.sker.yaml` configuration schema. Backward-compatible v0.3 extension of sker.config/v1 adding `min_version` and `wrapper`.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["sker.config/v1", "sker.playbook/v1"]
+    },
+    "playbook_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "min_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$",
+      "description": "Minimum Sker CLI SemVer required to compile or check this workspace."
+    },
+    "wrapper": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "missing_policy": {
+          "enum": ["strict", "skip"],
+          "default": "strict",
+          "description": "Portable wrapper behavior when `sker` is unavailable offline (`skip` is ignored when CI=true)."
+        },
+        "pinned_version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?$"
+        },
+        "cache_dir_template": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "languages": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "extends": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  }
+}

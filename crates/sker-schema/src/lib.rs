@@ -11,6 +11,7 @@ mod bundle;
 mod capture;
 mod credential;
 mod errors;
+mod fingerprint;
 mod governance;
 mod guidance;
 mod hash;
@@ -24,6 +25,8 @@ mod rule;
 mod sources;
 mod time;
 mod traits;
+mod version;
+mod workspace;
 
 #[cfg(test)]
 mod tests;
@@ -32,15 +35,21 @@ pub use adjudication::{
     AdjudicationAction, AdjudicationContext, AdjudicationPermission, AdjudicationValidity,
     EscalateAdjudication,
 };
-pub use agent::{AGENT_PRESETS, AgentConfig, AgentPreset, CustomAgentConfig, find_agent_preset};
+pub use agent::{
+    AGENT_PRESETS, AgentConfig, AgentPreset, CustomAgentConfig, EcosystemProfile, HookManager,
+    WrapperConfig, WrapperMissingPolicy, WrapperPolicy, find_agent_preset,
+};
 pub use analysis::{
     AnalysisRequest, AnalysisSummary, BaselineItem, CheckFinding, CheckReport, CheckStatus,
     DiffEntry, DiffStatus, FindingDisposition, ReplayReport, ReplayRuleStats,
     compute_diff_tree_hash,
 };
 pub use bundle::{
-    ArchivedRuleBundle, BundleCompiler, BundleMetadata, CompileRequest, RuleBundle, RuleSource,
-    RuleSourceKind, SourceLock, archive_bundle, compute_bundle_sha256, load_verified_bundle,
+    ArchivedRuleBundle, AutoCompileOutcome, AutoCompilePolicy, BUNDLE_HEADER_LEN, BUNDLE_MAGIC,
+    BundleBinaryHeader, BundleCompiler, BundleHeader, BundleHeaderStatus, BundleMetadata,
+    CURRENT_BUNDLE_FORMAT_VERSION, CURRENT_BUNDLE_SCHEMA_VERSION, CompileRequest, RuleBundle,
+    RuleSource, RuleSourceKind, SourceLock, archive_bundle, compute_bundle_sha256,
+    decode_bundle_with_header, encode_bundle_with_header, load_verified_bundle,
     validate_bundle_archive,
 };
 pub use capture::{
@@ -56,6 +65,7 @@ pub use errors::{
     AdjudicationError, AnalysisError, CaptureError, CompileError, GovernanceError,
     HumanSampleError, PresetError, RetrievalError, SchemaError, SyncError,
 };
+pub use fingerprint::{FingerprintState, SourceFingerprint};
 pub use governance::{GovernanceAction, GovernanceCandidatePR, GovernanceSyncReport};
 pub use guidance::{MAX_L1_GUIDANCE_TOKENS, count_guidance_tokens};
 pub use hash::{HashChain, HashChainEntry, HashDigest, HashError};
@@ -87,6 +97,12 @@ pub use sources::{
 };
 pub use time::{CalendarDate, TimeParseError, Timestamp};
 pub use traits::{
-    AdjudicationVerifier, CaptureEngine, DiffAnalyzer, GovernanceProposer, HumanSampleSink,
-    IntentRetriever, MicroChecker, PresetCatalog, RemotePlaybookSync, VectorModelStore,
+    AdjudicationVerifier, AutoCompiler, CaptureEngine, DiffAnalyzer, GovernanceProposer,
+    HumanSampleSink, IntentRetriever, MicroChecker, PresetCatalog, RemotePlaybookSync,
+    VectorModelStore, WorkspaceDiscoverer,
 };
+pub use version::{
+    SemVer, VersionConstraint, VersionConstraintSource, check_cli_version,
+    resolve_version_constraint,
+};
+pub use workspace::{MonorepoScope, ScopedConfigLayer, WorkspaceHierarchy};

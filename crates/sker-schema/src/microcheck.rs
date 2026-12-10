@@ -46,6 +46,8 @@ pub struct MicroCheckResult {
     pub p95_latency_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub additional_context: Option<String>,
+    #[serde(default)]
+    pub auto_compiled: bool,
 }
 
 fn default_hook_event_name() -> String {

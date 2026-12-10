@@ -490,6 +490,7 @@ mod tests {
         fn check_file(&self, _bundle: &RuleBundle, req: &MicroCheckRequest) -> MicroCheckResult {
             if req.file_path.contains("bad") {
                 MicroCheckResult {
+                    auto_compiled: false,
                     hook_event_name: "PostToolUse".into(),
                     verdict: MicroCheckVerdict::Intercept,
                     rule_ids: vec!["sec.no-bad".into()],
@@ -500,6 +501,7 @@ mod tests {
                 }
             } else {
                 MicroCheckResult {
+                    auto_compiled: false,
                     hook_event_name: "PostToolUse".into(),
                     verdict: MicroCheckVerdict::Pass,
                     rule_ids: vec![],

@@ -45,6 +45,7 @@ enum InputReadFailure {
 
 fn timeout_result(budget: Duration, elapsed: Duration) -> MicroCheckResult {
     MicroCheckResult {
+        auto_compiled: false,
         hook_event_name: "PostToolUse".into(),
         verdict: MicroCheckVerdict::Degraded,
         rule_ids: vec![],
@@ -74,6 +75,7 @@ fn input_failure_result(failure: InputReadFailure, elapsed: Duration) -> MicroCh
         ),
     };
     MicroCheckResult {
+        auto_compiled: false,
         hook_event_name: "PostToolUse".into(),
         verdict: MicroCheckVerdict::Degraded,
         rule_ids: vec![],
@@ -178,6 +180,7 @@ pub(crate) fn run_microcheck_with_budget(
     // 1. Tool exemption
     if is_exempt_tool(&request.tool_name) {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Pass,
             rule_ids: vec![],
@@ -191,6 +194,7 @@ pub(crate) fn run_microcheck_with_budget(
     // 2. Time budget check before I/O and parsing
     if start.elapsed() >= budget {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Degraded,
             rule_ids: vec![],
@@ -210,6 +214,7 @@ pub(crate) fn run_microcheck_with_budget(
             Ok(true) => {}
             Ok(false) => {
                 return MicroCheckResult {
+                    auto_compiled: false,
                     hook_event_name: "PostToolUse".into(),
                     verdict: MicroCheckVerdict::Pass,
                     rule_ids: vec![],
@@ -235,6 +240,7 @@ pub(crate) fn run_microcheck_with_budget(
     // 5. Oversize guard
     if raw_bytes.len() > MAX_FILE_SIZE_BYTES {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Degraded,
             rule_ids: vec![],
@@ -253,6 +259,7 @@ pub(crate) fn run_microcheck_with_budget(
     let sample = &raw_bytes[..raw_bytes.len().min(8000)];
     if sample.contains(&0) {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Degraded,
             rule_ids: vec![],
@@ -265,6 +272,7 @@ pub(crate) fn run_microcheck_with_budget(
 
     if bundle.rules.is_empty() {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Pass,
             rule_ids: vec![],
@@ -311,6 +319,7 @@ pub(crate) fn run_microcheck_with_budget(
 
     if start.elapsed() >= budget {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Degraded,
             rule_ids: vec![],
@@ -333,6 +342,7 @@ pub(crate) fn run_microcheck_with_budget(
     let elapsed = elapsed_duration.as_millis() as u64;
     if elapsed_duration >= budget {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Degraded,
             rule_ids: vec![],
@@ -376,6 +386,7 @@ pub(crate) fn run_microcheck_with_budget(
 
     if !block_rules.is_empty() {
         MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Intercept,
             rule_ids: block_rules,
@@ -386,6 +397,7 @@ pub(crate) fn run_microcheck_with_budget(
         }
     } else {
         MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Pass,
             rule_ids: vec![],
@@ -408,6 +420,7 @@ fn analysis_failure_result(
 ) -> MicroCheckResult {
     let timed_out = crate::rules::is_deadline_exceeded(error);
     MicroCheckResult {
+        auto_compiled: false,
         hook_event_name: "PostToolUse".into(),
         verdict: MicroCheckVerdict::Degraded,
         rule_ids: vec![],

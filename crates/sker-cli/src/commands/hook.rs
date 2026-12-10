@@ -132,6 +132,7 @@ fn post_tool_use(
 
 fn degraded(reason: DegradedReason, message: String) -> MicroCheckResult {
     MicroCheckResult {
+        auto_compiled: false,
         hook_event_name: "PostToolUse".into(),
         verdict: MicroCheckVerdict::Degraded,
         rule_ids: vec![],
@@ -144,6 +145,7 @@ fn degraded(reason: DegradedReason, message: String) -> MicroCheckResult {
 
 fn skipped(status: &str) -> MicroCheckResult {
     MicroCheckResult {
+        auto_compiled: false,
         hook_event_name: "PostToolUse".into(),
         verdict: MicroCheckVerdict::Pass,
         rule_ids: vec![],

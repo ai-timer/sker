@@ -1,12 +1,13 @@
 use std::path::Path;
 
 use crate::{
-    AdjudicationContext, AdjudicationError, AnalysisError, AnalysisRequest, CachedArchiveMeta,
-    CaptureError, CaptureInput, CaptureReport, CheckReport, ConflictPolicy, ConsultQuery,
-    ConsultResponse, EscalateAdjudication, GovernanceError, GovernanceSyncReport, HealthSnapshot,
-    HumanSample, HumanSampleError, HumanSampleReceipt, ImportReport, MicroCheckRequest,
-    MicroCheckResult, ModelManifest, ModelStatus, PresetError, PresetSummary, RemotePlaybookRef,
-    RetrievalError, RuleBundle, SearchQuery, SearchResponse, SyncError, SyncReport,
+    AdjudicationContext, AdjudicationError, AnalysisError, AnalysisRequest, AutoCompileOutcome,
+    AutoCompilePolicy, CachedArchiveMeta, CaptureError, CaptureInput, CaptureReport, CheckReport,
+    CompileError, ConflictPolicy, ConsultQuery, ConsultResponse, EscalateAdjudication,
+    GovernanceError, GovernanceSyncReport, HealthSnapshot, HumanSample, HumanSampleError,
+    HumanSampleReceipt, ImportReport, MicroCheckRequest, MicroCheckResult, ModelManifest,
+    ModelStatus, MonorepoScope, PresetError, PresetSummary, RemotePlaybookRef, RetrievalError,
+    RuleBundle, SearchQuery, SearchResponse, SyncError, SyncReport,
 };
 
 pub trait DiffAnalyzer: Send + Sync {
@@ -88,4 +89,28 @@ pub trait AdjudicationVerifier: Send + Sync {
 
 pub trait HumanSampleSink: Send + Sync {
     fn ingest(&self, samples: &[HumanSample]) -> Result<HumanSampleReceipt, HumanSampleError>;
+}
+
+pub trait WorkspaceDiscoverer: Send + Sync {
+    fn discover_scope(
+        &self,
+        cwd: &Path,
+        explicit_repo: Option<&Path>,
+    ) -> Result<MonorepoScope, CompileError>;
+
+    fn check_min_version(
+        &self,
+        scope: &MonorepoScope,
+        current_cli_version: &str,
+    ) -> Result<(), CompileError>;
+}
+
+pub trait AutoCompiler: Send + Sync {
+    fn ensure_fresh_bundle(
+        &self,
+        scope: &MonorepoScope,
+        policy: &AutoCompilePolicy,
+    ) -> Result<AutoCompileOutcome, CompileError>;
+
+    fn check_projection_drift(&self, scope: &MonorepoScope) -> Result<Vec<String>, CompileError>;
 }
