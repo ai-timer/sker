@@ -1,9 +1,39 @@
 pub mod runner;
 
-use sker_schema::{MicroCheckRequest, MicroCheckResult, MicroChecker, RuleBundle};
+use sker_schema::{
+    AutoCompileOutcome, MicroCheckRequest, MicroCheckResult, MicroChecker, MonorepoScope,
+    RuleBundle,
+};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FastMicroChecker;
+
+impl FastMicroChecker {
+    /// Runs the single-file check against the roots of a Monorepo scope.
+    pub fn check_file_with_scope(
+        &self,
+        bundle: &RuleBundle,
+        request: &MicroCheckRequest,
+        scope: &MonorepoScope,
+    ) -> MicroCheckResult {
+        runner::run_microcheck_with_scope(bundle, request, scope)
+    }
+
+    /// Runs the single-file check and stamps the outcome of an Auto-Compile
+    /// stage that already finished before this call. The 30ms watchdog budget
+    /// starts inside the runner, so Auto-Compile latency never degrades the
+    /// result to `DegradedReason::Timeout`.
+    pub fn check_file_with_outcome(
+        &self,
+        bundle: &RuleBundle,
+        request: &MicroCheckRequest,
+        outcome: &AutoCompileOutcome,
+    ) -> MicroCheckResult {
+        let mut result = runner::run_microcheck(bundle, request);
+        result.auto_compiled = outcome.auto_compiled;
+        result
+    }
+}
 
 impl MicroChecker for FastMicroChecker {
     fn check_file(&self, bundle: &RuleBundle, request: &MicroCheckRequest) -> MicroCheckResult {
