@@ -1,15 +1,19 @@
-use sker_schema::{CompileError, RuleBundle, archive_bundle, validate_bundle_archive};
+use sker_schema::{CompileError, RuleBundle, decode_bundle_with_header, encode_bundle_with_header};
 use std::{fs, path::Path};
 
-/// Serializes and validates to a sibling temp file, then atomically renames it into place.
+/// Serializes with the 16-byte `SKER` header, verifies the round trip, then
+/// atomically renames a sibling temp file into place.
 pub fn publish_bundle(
     bundle: &RuleBundle,
     destination: impl AsRef<Path>,
 ) -> Result<(), CompileError> {
     let destination = destination.as_ref();
-    let bytes = archive_bundle(bundle)?;
-    validate_bundle_archive(&bytes)?;
-    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+    let bytes = encode_bundle_with_header(bundle)?;
+    decode_bundle_with_header(&bytes)?;
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let name = destination
         .file_name()
         .and_then(|s| s.to_str())

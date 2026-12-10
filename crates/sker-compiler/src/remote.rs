@@ -1,8 +1,8 @@
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use sker_schema::{
-    CachedArchiveMeta, RemotePlaybookRef, SyncError, SyncReport, Timestamp, file_url_to_path,
-    normalize_repo_path,
+    CachedArchiveMeta, CompileError, HashDigest, RemoteLock, RemotePlaybookRef, SyncError,
+    SyncReport, Timestamp, file_url_to_path, normalize_repo_path,
 };
 use std::{
     collections::HashSet,
@@ -896,6 +896,139 @@ impl sker_schema::RemotePlaybookSync for RemoteSyncer {
     }
 }
 
+/// Read-only view over the playbook cache used to satisfy `.sker.lock` remote entries.
+///
+/// Hydration never rewrites `.sker.lock`: a fetched archive is only accepted when
+/// its hashes match the ones already pinned by the lock file.
+pub struct HydrationContext<'a> {
+    syncer: &'a RemoteSyncer,
+    allow_hydration: bool,
+}
+
+impl<'a> HydrationContext<'a> {
+    pub fn new(syncer: &'a RemoteSyncer, allow_hydration: bool) -> Self {
+        Self {
+            syncer,
+            allow_hydration,
+        }
+    }
+
+    pub fn cache_root(&self) -> &Path {
+        self.syncer.cache_root()
+    }
+}
+
+/// Returns the cached directory for `lock` plus whether it had to be fetched.
+///
+/// A cache hit is re-verified against the pinned content hash; a miss triggers a
+/// sync that must reproduce both pinned hashes exactly.
+pub fn ensure_locked_remote_cached(
+    context: &HydrationContext<'_>,
+    reference: &RemotePlaybookRef,
+    lock: &RemoteLock,
+) -> Result<(PathBuf, bool), CompileError> {
+    let archive_digest = HashDigest::new(lock.archive_sha256.clone()).map_err(|error| {
+        CompileError::LockMismatch {
+            source_id: format!(
+                "'{}' has an invalid locked archive hash: {error}",
+                reference.source_id
+            ),
+        }
+    })?;
+    let cached_path = context.cache_root().join(archive_digest.as_str());
+
+    match fs::symlink_metadata(&cached_path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(CompileError::SourceUnavailable {
+                source_id: format!(
+                    "'{}' cache entry is not a real directory: {}",
+                    reference.source_id,
+                    cached_path.display()
+                ),
+            });
+        }
+        Ok(_) => {
+            let actual = compute_directory_content_sha256(&cached_path).map_err(|error| {
+                CompileError::SourceUnavailable {
+                    source_id: format!("'{}': {error}", reference.source_id),
+                }
+            })?;
+            if actual != lock.content_sha256 {
+                return Err(CompileError::LockMismatch {
+                    source_id: format!(
+                        "'{}' cached content does not match .sker.lock (locked {}, cached {}); run `sker sync` to update the lock",
+                        reference.source_id, lock.content_sha256, actual
+                    ),
+                });
+            }
+            return Ok((cached_path, false));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(CompileError::SourceUnavailable {
+                source_id: format!(
+                    "'{}' checking cache entry {}: {error}",
+                    reference.source_id,
+                    cached_path.display()
+                ),
+            });
+        }
+    }
+
+    if !context.allow_hydration {
+        return Err(CompileError::OfflineHydration {
+            source_id: reference.source_id.clone(),
+            detail: "remote playbook is not cached and hydration is disabled; run `sker sync`"
+                .into(),
+        });
+    }
+
+    let report = sker_schema::RemotePlaybookSync::sync(context.syncer, reference)
+        .map_err(|error| map_sync_error(&reference.source_id, error))?;
+    if report.archive_sha256 != lock.archive_sha256 {
+        return Err(CompileError::LockMismatch {
+            source_id: format!(
+                "'{}' fetched archive does not match .sker.lock (locked {}, fetched {}); run `sker sync` to update the lock",
+                reference.source_id, lock.archive_sha256, report.archive_sha256
+            ),
+        });
+    }
+    if report.content_sha256 != lock.content_sha256 {
+        return Err(CompileError::LockMismatch {
+            source_id: format!(
+                "'{}' fetched content does not match .sker.lock (locked {}, fetched {}); run `sker sync` to update the lock",
+                reference.source_id, lock.content_sha256, report.content_sha256
+            ),
+        });
+    }
+    Ok((report.cached_path, true))
+}
+
+fn map_sync_error(source_id: &str, error: SyncError) -> CompileError {
+    match error {
+        SyncError::Offline => CompileError::OfflineHydration {
+            source_id: source_id.to_string(),
+            detail: "remote playbook is not cached and the network is unreachable; run `sker sync` while online".into(),
+        },
+        SyncError::AuthFailed { .. } => CompileError::SourceUnavailable {
+            source_id: format!(
+                "'{source_id}' authentication failed; check the credential environment variable named by token_env"
+            ),
+        },
+        SyncError::ArchiveIntegrity { expected, actual } => CompileError::LockMismatch {
+            source_id: format!(
+                "'{source_id}' archive integrity mismatch (expected {expected}, got {actual})"
+            ),
+        },
+        SyncError::LockMismatch { expected, actual } => CompileError::LockMismatch {
+            source_id: format!("'{source_id}' lock mismatch (expected {expected}, got {actual})"),
+        },
+        other => CompileError::SourceUnavailable {
+            source_id: format!("'{source_id}': {other}"),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1197,6 +1330,84 @@ mod tests {
             report.content_sha256
         );
         assert_eq!(fs::read_dir(&cache).unwrap().count(), 2);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn hydration_fetches_locked_archive_then_serves_from_cache() {
+        let root = test_dir("hydration-online");
+        fs::create_dir_all(&root).unwrap();
+        let archive = create_test_tar_gz(&[
+            (
+                "repo/sker.yaml",
+                b"schema_version: sker.playbook/v1\nplaybook_id: hydrated\nrules:\n  - rules/rule.yaml\n",
+            ),
+            ("repo/rules/rule.yaml", b"rule content\n"),
+        ]);
+        let archive_path = root.join("playbook.tar.gz");
+        fs::write(&archive_path, &archive).unwrap();
+        let reference = remote_test_source(sker_schema::path_to_file_url(&archive_path));
+
+        let probe = RemoteSyncer::with_cache_dir(root.join("probe-cache"));
+        let report = sker_schema::RemotePlaybookSync::sync(&probe, &reference).unwrap();
+        let lock = RemoteLock {
+            url: reference.url.clone(),
+            ref_name: None,
+            archive_sha256: report.archive_sha256.clone(),
+            content_sha256: report.content_sha256.clone(),
+        };
+
+        let syncer = RemoteSyncer::with_cache_dir(root.join("cache"));
+        let context = HydrationContext::new(&syncer, true);
+        let (cached_path, hydrated) =
+            ensure_locked_remote_cached(&context, &reference, &lock).unwrap();
+        assert!(hydrated);
+        assert_eq!(cached_path, root.join("cache").join(&lock.archive_sha256));
+        assert!(cached_path.join("sker.yaml").is_file());
+
+        let (again, hydrated_again) =
+            ensure_locked_remote_cached(&context, &reference, &lock).unwrap();
+        assert!(!hydrated_again);
+        assert_eq!(again, cached_path);
+
+        let mut tampered = lock.clone();
+        tampered.content_sha256 = "0".repeat(64);
+        let error = ensure_locked_remote_cached(&context, &reference, &tampered).unwrap_err();
+        assert!(
+            matches!(error, CompileError::LockMismatch { .. }),
+            "{error}"
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn hydration_offline_reports_actionable_error() {
+        let root = test_dir("hydration-offline");
+        fs::create_dir_all(&root).unwrap();
+        let reference = remote_test_source("https://127.0.0.1:1/playbook.tar.gz".into());
+        let lock = RemoteLock {
+            url: reference.url.clone(),
+            ref_name: None,
+            archive_sha256: "a".repeat(64),
+            content_sha256: "b".repeat(64),
+        };
+
+        let syncer = RemoteSyncer::with_cache_dir(root.join("cache"));
+        let context = HydrationContext::new(&syncer, true);
+        let error = ensure_locked_remote_cached(&context, &reference, &lock).unwrap_err();
+        assert!(
+            matches!(&error, CompileError::OfflineHydration { source_id, .. } if source_id == "archive-test"),
+            "{error}"
+        );
+
+        let disabled = HydrationContext::new(&syncer, false);
+        let error = ensure_locked_remote_cached(&disabled, &reference, &lock).unwrap_err();
+        assert!(
+            matches!(&error, CompileError::OfflineHydration { detail, .. } if detail.contains("hydration is disabled")),
+            "{error}"
+        );
+
         let _ = fs::remove_dir_all(root);
     }
 
