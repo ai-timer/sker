@@ -1,28 +1,50 @@
-use super::{find_repo, load_baseline};
+use super::{load_baseline, support};
 use anyhow::{Context, Result, bail};
-use sker_schema::{
-    AnalysisRequest, CheckStatus, DiffAnalyzer, FindingDisposition, SkerConfig, Timestamp,
-};
+use sker_schema::{AnalysisRequest, CheckStatus, FindingDisposition, SkerConfig, Timestamp};
 use std::{
     fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
-pub fn run(
-    path: &Path,
-    bundle_override: Option<&Path>,
-    ci: bool,
-    sarif: Option<&Path>,
-    json_path: Option<&Path>,
-    base: Option<&str>,
-    credential: Option<&Path>,
-) -> Result<()> {
-    let repo = find_repo(path)?;
-    if SkerConfig::discover_and_load(&repo)?.is_some() {
-        sker_compiler::load_federated_sources(&repo, false)
+pub struct CheckOptions<'a> {
+    pub path: Option<&'a Path>,
+    pub bundle_override: Option<&'a Path>,
+    pub ci: bool,
+    pub sarif: Option<&'a Path>,
+    pub json_path: Option<&'a Path>,
+    pub base: Option<&'a str>,
+    pub credential: Option<&'a Path>,
+    pub no_auto_compile: bool,
+}
+
+pub fn run(options: CheckOptions<'_>) -> Result<()> {
+    let CheckOptions {
+        path,
+        bundle_override,
+        ci,
+        sarif,
+        json_path,
+        base,
+        credential,
+        no_auto_compile,
+    } = options;
+    let scope = support::discover_scope(path)?;
+    support::check_min_version(&scope)?;
+    let active_root = scope.active_root.clone();
+    if SkerConfig::discover_and_load(&active_root)?.is_some() {
+        sker_compiler::load_federated_sources(&active_root, false)
             .map_err(|e| anyhow::anyhow!("Federated rules lock verification failed: {e}"))?;
     }
-    let b = super::support::bundle_with_override(&repo, bundle_override)?;
+    let b = match bundle_override {
+        Some(_) => support::bundle_in_scope(&scope, bundle_override)?,
+        None => {
+            support::freshness_guard(&scope, no_auto_compile)
+                .ensure_fresh()
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            support::bundle_in_scope(&scope, None)?
+        }
+    };
+    let repo = support::repository_root(&scope);
     let explicit_base = base
         .map(str::to_owned)
         .or_else(|| std::env::var("GITHUB_BASE_SHA").ok());
@@ -37,10 +59,10 @@ pub fn run(
         base_revision: diff_result.base_revision,
         head_revision: diff_result.head_revision,
         diff: diff_result.entries,
-        baseline: load_baseline(&repo)?,
+        baseline: load_baseline(&active_root)?,
         now: Timestamp::now(),
     };
-    let report = sker_analyzer::Analyzer.analyze(&b, &request)?;
+    let report = sker_analyzer::Analyzer.analyze_with_scope(&b, &request, &scope)?;
     let agent_evidence = credential.is_some() || std::env::var_os("SKER_AGENT_RUN").is_some();
     if agent_evidence {
         let p =
@@ -81,8 +103,8 @@ pub fn run(
         }
     }
     if ci {
-        let default_sarif = repo.join(".sker/report.sarif");
-        let default_json = repo.join(".sker/report.json");
+        let default_sarif = active_root.join(".sker/report.sarif");
+        let default_json = active_root.join(".sker/report.json");
         let sp = sarif.unwrap_or(&default_sarif);
         let jp = json_path.unwrap_or(&default_json);
         write_pair(sp, &sker_analyzer::sarif_document(&report), jp, &report)?;
@@ -103,7 +125,7 @@ pub fn run(
         "no_data"
     };
     super::telemetry::report_event_async(
-        &repo,
+        &active_root,
         if ci { "ci_gate" } else { "check" },
         &report.bundle_sha256,
         report.changed_line_count,

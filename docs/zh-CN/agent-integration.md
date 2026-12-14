@@ -171,6 +171,8 @@ sker hook --event post-tool-use
 
 `post-tool-use` 读取宿主 Hook JSON 中的单个文件路径与内容，仅运行作用域匹配的确定性规则，避免全仓扫描；Release 基准以 1000 次检查的 P95 ≤ 30 ms 为预算。只读工具与 `sker_*` 工具会快速豁免。
 
+> **Auto-Compile 与 30 ms 预算隔离**：`sker hook --event post-tool-use` 会在看门狗启动**之前**完成产物刷新，锁等待与重建耗时不计入单文件预算——`git pull` 新规约后的首次编辑不再误报 `Degraded`；`MicroCheckResult.auto_compiled` 标识本次是否触发了自动编译。传 `--no-auto-compile` 可禁止隐式重建（产物缺失或过期时以退出码 `2` 失败）。
+
 在 Claude Code 中可将其配置为 Tool Call 拦截器，一旦生成的文件命中了确定性 `BLOCK` 规则，Hook 会在写入前向 Agent 吐出清晰的错误及建议替换方案，迫使 Agent 自动进行重试修复。
 
 > 在交互终端直接运行 `sker hook` 时，会先向 `stderr` 打印等待提示（正常由 Agent Hook 管道喂入 PreToolUse JSON；手动调试可粘贴 JSON 后按 Ctrl+D / Ctrl+C），`stdout` 的 JSON 输出协议保持不变。
@@ -194,3 +196,66 @@ sker attest --semantic '[{"rule_id":"cross-service-notification","state":"comply
 - **`credential_blake3`**：依据 RFC 8785（JSON Canonicalization Scheme）对凭据规范化后计算的 BLAKE3 摘要。
 
 > **防篡改保障**：如果人类或恶意脚本在签发后篡改了凭据中的任何字段，或者进一步修改了代码导致 Git diff 发生变化，CI 权威门禁在重新计算时将发现哈希不一致，立刻予以阻断！
+
+---
+
+## 6. MCP/Hook 统一解析链
+
+在 `.mcp.json` 或宿主 Hook 配置中写死裸 `sker` 命令，会在任何未全局安装的队友机器上以 `ENOENT` 启动失败。`sker init` 与 `sker agent` 因此按仓库生态自动选择执行入口：
+
+| 仓库形态 | 生成的执行入口 |
+| :--- | :--- |
+| `package.json` 中含 `@ai-timer/sker` | `npx --no-install sker` |
+| 存在 `.sker/bin/skerw`（`sker init --wrapper`） | `.sker/bin/skerw` |
+| 二者皆无 | `sker`（依赖全局安装） |
+
+```json
+{
+  "mcpServers": {
+    "sker": { "command": "npx", "args": ["--no-install", "sker", "mcp"] }
+  }
+}
+```
+```json
+{
+  "mcpServers": {
+    "sker": { "command": ".sker/bin/skerw", "args": ["mcp"] }
+  }
+}
+```
+
+`npx --no-install` 运行时绝不下载，只解析已安装的包，因此在 `--ignore-scripts` 企业环境与离线机器上同样可用。
+
+### 便携 Wrapper（`.sker/bin/skerw`）
+
+```bash
+sker init --wrapper      # 生成 .sker/bin/skerw（POSIX sh）与 .sker/bin/skerw.cmd（Windows）
+.sker/bin/skerw check    # 无需任何全局安装即可运行
+```
+
+解析顺序（本地快速路径，不发起网络请求）：`./node_modules/.bin/sker` → `PATH` 中的 `sker` → `~/.sker/cache/bin/vX.Y.Z/sker`。均未命中时按锁定版本通过 HTTPS 下载官方产物、严格校验 SHA-256、原子写入缓存后执行；校验失败则删除临时文件并拒绝执行。离线或禁止下载时默认**严格阻断**：输出 1 行安装命令并非零退出；可通过 `.sker.yaml` 的 `wrapper.missing_policy: skip` 或环境变量 `SKER_WRAPPER_POLICY=skip` 改为告警并以 `0` 退出，`CI=true` 时该策略被忽略。
+
+---
+
+## 7. 共享 Git Hook 集成
+
+`.git/hooks/` 无法随 Git 提交，安装其中的钩子只在执行 `sker init` 的那台机器上生效。`sker init` 会探测仓库已有的 Hook 管理器，并优先生成可共享的配置：
+
+| 探测到 | 共享接入方式 |
+| :--- | :--- |
+| `.husky/` | `.husky/pre-commit` 中调用 `sker check` |
+| `lefthook.yml` | 在 `lefthook.yml` 的 `pre-commit` 中登记命令 |
+| `.pre-commit-config.yaml` | `repo: https://github.com/ai-timer/sker`，使用 `sker-check` 与 `sker-compile-check` |
+| 均未探测到 | `sker init --git-hooks` 作为显式本地兜底 |
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/ai-timer/sker
+    rev: v0.3.0
+    hooks:
+      - id: sker-check
+      - id: sker-compile-check
+```
+
+`sker-check` 对仓库执行 `sker check`；`sker-compile-check` 执行只读的 `sker compile --check` 漂移门禁。两者均通过 `sker-cli` Wheel 安装，无需 Rust 工具链。

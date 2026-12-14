@@ -16,6 +16,9 @@ use sker_schema::{
     // v0.1 (unchanged)
     AnalysisError,
     AnalysisRequest,
+    // v0.3 shared types
+    AutoCompileOutcome,
+    AutoCompilePolicy,
     CachedArchiveMeta,
     CaptureError,
     CaptureInput,
@@ -35,6 +38,7 @@ use sker_schema::{
     MicroCheckRequest,
     MicroCheckResult,
     ModelManifest,
+    MonorepoScope,
     PresetError,
     PresetSummary,
     RemotePlaybookRef,
@@ -228,6 +232,36 @@ pub trait AdjudicationVerifier: Send + Sync {
 /// and Cohen's kappa; zero samples render as no_data, never 0%.
 pub trait HumanSampleSink: Send + Sync {
     fn ingest(&self, samples: &[HumanSample]) -> Result<HumanSampleReceipt, HumanSampleError>;
+}
+
+// ---------------------------------------------------------------------------
+// v0.3 — workspace discovery, min_version guard & self-healing auto-compile
+// ---------------------------------------------------------------------------
+
+/// Workspace discovery & minimum-version guard boundary (implemented in `sker-compiler`).
+pub trait WorkspaceDiscoverer: Send + Sync {
+    fn discover_scope(
+        &self,
+        cwd: &std::path::Path,
+        explicit_repo: Option<&std::path::Path>,
+    ) -> Result<MonorepoScope, CompileError>;
+
+    fn check_min_version(
+        &self,
+        scope: &MonorepoScope,
+        current_cli_version: &str,
+    ) -> Result<(), CompileError>;
+}
+
+/// Transparent on-demand bundle compiler with exclusive `.compile.lock` protection.
+pub trait AutoCompiler: Send + Sync {
+    fn ensure_fresh_bundle(
+        &self,
+        scope: &MonorepoScope,
+        policy: &AutoCompilePolicy,
+    ) -> Result<AutoCompileOutcome, CompileError>;
+
+    fn check_projection_drift(&self, scope: &MonorepoScope) -> Result<Vec<String>, CompileError>;
 }
 
 #[derive(Debug, Clone)]

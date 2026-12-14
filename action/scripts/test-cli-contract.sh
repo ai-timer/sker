@@ -16,10 +16,12 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 git_repo="$tmp/repo"
-mkdir -p "$git_repo/.sker/rules" "$git_repo/services/payments"
+mkdir -p "$git_repo/.sker/rules" "$git_repo/.sker/detectors" "$git_repo/services/payments"
+printf 'version: 1\n' > "$git_repo/.sker.yaml"
 
-# Copy sample deterministic rule
+# Copy sample deterministic rule and its detector
 cp "$repo_root/examples/sample-playbook/rules/go-no-logging.yaml" "$git_repo/.sker/rules/"
+cp "$repo_root/examples/sample-playbook/detectors/go-no-logging.yaml" "$git_repo/.sker/detectors/"
 
 git -C "$git_repo" init -q
 git -C "$git_repo" config user.email "ci-contract@example.invalid"

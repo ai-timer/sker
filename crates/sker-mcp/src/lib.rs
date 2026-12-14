@@ -1,14 +1,16 @@
 //! Stateless local MCP server and host hook adapter.
 pub mod attest;
+pub mod freshness;
 pub mod hook;
 pub mod http;
 pub mod tools;
 
 pub use attest::issue as issue_attestation;
+pub use freshness::BundleFreshnessGuard;
 pub use hook::{
     HookOutput, MicroCheckSummary, PostToolUseInput, PostToolUseOutput, PreToolUseInput,
-    handle as handle_hook, handle_post_tool_use, write_post_response as write_post_hook_response,
-    write_response as write_hook_response,
+    handle as handle_hook, handle_post_tool_use, handle_with_freshness,
+    write_post_response as write_post_hook_response, write_response as write_hook_response,
 };
 pub use http::{
     AuthConfig, SkerReadOnlyServer, auth_middleware, create_http_router,

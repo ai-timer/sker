@@ -103,3 +103,58 @@ Validate your playbook before publishing:
 sker compile --repo .
 sker doctor --repo .
 ```
+
+---
+
+## 5. Native Distribution Channels
+
+Sker ships the same `v0.3.0` binaries through every ecosystem channel below. npm and PyPI artifacts are packed from the verified GitHub Release archives of the same version, so their binaries match the release `sha256.sum`.
+
+### Node.js: zero-script npm packages
+```bash
+npm install --save-dev @ai-timer/sker
+npx --no-install sker check
+```
+`@ai-timer/sker` resolves the matching platform package through `optionalDependencies` — `darwin-arm64`, `darwin-x64`, `linux-x64-musl`, `linux-arm64-musl`, `win32-x64` — and contains **no `postinstall` or other install-time lifecycle scripts**, so `npm install --ignore-scripts` works out of the box. The launcher forwards arguments, stdio, and exit codes to the native binary; an uncovered platform prints a readable message pointing to `cargo binstall` or the release archives.
+
+### Python: prebuilt binary wheels
+```bash
+pip install sker-cli
+uvx --from sker-cli sker --version
+```
+The PyPI distribution is named `sker-cli` and installs the `sker` command. No Rust toolchain and no C compiler are required, and nothing is downloaded at runtime.
+
+### pre-commit
+```yaml
+repos:
+  - repo: https://github.com/ai-timer/sker
+    rev: v0.3.0
+    hooks:
+      - id: sker-check
+      - id: sker-compile-check
+```
+
+### Rust: cargo-binstall
+```bash
+cargo binstall --git https://github.com/ai-timer/sker sker
+```
+`[package.metadata.binstall]` maps the `cargo-dist` release archives (`sker-<target>.tar.xz` on Unix, `sker-<target>.zip` on Windows), so installation downloads a verified archive instead of compiling from source.
+
+### mise: team-wide version pinning
+```toml
+# .mise.toml
+[tools]
+"ubi:ai-timer/sker" = "0.3.0"
+```
+```bash
+mise install
+sker --version
+```
+Pin the exact CLI version for the whole team; it cooperates with the repository's `min_version` / `.sker-version` declaration.
+
+### Portable wrapper (no install at all)
+```bash
+sker init --wrapper
+.sker/bin/skerw check
+```
+`.sker/bin/skerw` (POSIX `sh`) and `.sker/bin/skerw.cmd` (Windows) resolve `./node_modules/.bin/sker` → `PATH` `sker` → `~/.sker/cache/bin/vX.Y.Z/`, download and SHA-256-verify the pinned release when needed, and default to fail-closed when nothing is available. See [Agent Integration](agent-integration.md).

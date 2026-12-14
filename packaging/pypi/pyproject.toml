@@ -1,0 +1,33 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "sker-cli"
+description = "Sker CLI: offline-first architectural rule engine and agent gate for AI coding agents (prebuilt native binary)"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "Apache-2.0" }
+authors = [{ name = "ai-timer" }]
+keywords = ["sker", "ai", "agent", "guardrails", "architecture", "lint", "mcp"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Rust",
+  "Topic :: Software Development :: Quality Assurance",
+]
+dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://github.com/ai-timer/sker"
+Repository = "https://github.com/ai-timer/sker"
+Issues = "https://github.com/ai-timer/sker/issues"
+
+[tool.maturin]
+bindings = "bin"
+manifest-path = "../../crates/sker-cli/Cargo.toml"

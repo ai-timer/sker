@@ -31,7 +31,7 @@ async fn main() -> Result<()> {
            docker run -d -p 8080:8080 \\\n\
              -e DATABASE_URL=postgres://sker:sker@host.docker.internal:5432/sker_ledger \\\n\
              -e LEDGER_BEARER_TOKEN=your-secret-token \\\n\
-             ghcr.io/ai-timer/sker-ledger:v0.2.1",
+             ghcr.io/ai-timer/sker-ledger:v0.3.0",
     )?;
 
     println!(

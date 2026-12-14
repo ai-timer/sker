@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - Unreleased
+
+### Added
+- **Transparent Auto-Compile**: `check`, `consult`, `search`, `hook`, and `mcp` compute a deterministic source fingerprint over the `.sker.yaml` chain, `.sker.lock`, `.sker/rules/**`, and `.sker/detectors/**`, then silently rebuild `.sker/bundle.rkyv` and `.sker/bundle.sha256` when the bundle is missing or stale. Rebuilds serialize on the exclusive `.sker/.compile.lock` file lock, write temporary files followed by atomic renames, and never modify Git-tracked `AGENTS.md` / `SKILL.md`.
+- **`sker compile --check`**: read-only CI gate verifying bundle freshness/integrity and `AGENTS.md` / `SKILL.md` projection drift (exit `0` fresh, `1` drift or staleness, `2` invalid configuration, `min_version` mismatch, or I/O error).
+- **`--no-auto-compile`**: disables implicit rebuilds for `check`, `consult`, `search`, `hook`, and `mcp`; a missing, stale, legacy-headerless, or version-mismatched bundle fails with exit code `2` and instructs the user to run `sker compile`.
+- **16-byte bundle header**: `.sker/bundle.rkyv` starts with magic `SKER`, `format_version`, `schema_version`, and `payload_len`; legacy or version-mismatched caches are rebuilt safely instead of surfacing `corrupt bundle archive`, while truncated or hash-mismatched payloads remain explicit integrity errors.
+- **`min_version` guard**: `.sker.yaml` `min_version` and the `.sker-version` file declare the minimum CLI version; the stricter (higher) declaration wins with a warning naming both sources, and an outdated binary aborts with exit code `2` before reading or rebuilding any cache.
+- **Monorepo upward discovery**: without `--repo`, Sker walks upward from the current directory to the nearest `.sker.yaml` (stopping at the `.git` directory or a worktree/submodule `.git` file), stores the bundle in that active root, inherits ancestor rules and `extends` from the `.git` root inward, and rejects sub-package attempts to downgrade ancestor `BLOCK` rules; an explicit `--repo <path>` always overrides discovery.
+- **Zero-script npm distribution**: `@ai-timer/sker` plus five platform packages (`darwin-arm64`, `darwin-x64`, `linux-x64-musl`, `linux-arm64-musl`, `win32-x64`) resolved through `optionalDependencies`, with no `postinstall` or other install-time lifecycle scripts, and a launcher that forwards arguments, stdio, and exit codes to the native binary.
+- **PyPI binary wheels**: `sker-cli` exposes the `sker` command for `pip install sker-cli` and `uvx --from sker-cli sker`, with no Rust toolchain or C compiler required.
+- **`.pre-commit-hooks.yaml`**: repository-root hook manifest defining `sker-check` and `sker-compile-check`.
+- **`cargo-binstall` metadata**: `[package.metadata.binstall]` maps the `cargo-dist` GitHub Release archives, including the Windows `.zip` override, for `cargo binstall --git https://github.com/ai-timer/sker sker`.
+- **Portable wrapper**: `sker init --wrapper` generates `.sker/bin/skerw` (POSIX `sh`) and `.sker/bin/skerw.cmd` (Windows), resolving `./node_modules/.bin/sker` → `PATH` `sker` → `~/.sker/cache/bin/vX.Y.Z/`, downloading and SHA-256-verifying the pinned release when needed, and defaulting to fail-closed (one-line install command, non-zero exit) with an opt-in `skip` policy outside CI.
+- **Unified MCP/Hook resolution**: `sker init` and `sker agent` emit `npx --no-install sker` or `.sker/bin/skerw` in `.mcp.json` and host hook configurations instead of a bare `sker` command.
+- **Ecosystem-aware `sker init`**: detects `package.json`, `pyproject.toml`, `Cargo.toml`, `.husky/`, `lefthook.yml`, and `.pre-commit-config.yaml`, and prefers shareable Git hook configuration over `.git/hooks/`.
+- **Isolated ecosystem publishing**: `.github/workflows/publish-ecosystems.yml` runs after the `Release` workflow via `workflow_run`, verifies downloaded archives with `sha256sum -c sha256.sum`, and publishes npm and PyPI artifacts behind step-level credential checks that skip cleanly when `NPM_TOKEN` / `PYPI_API_TOKEN` are absent and fail when a configured credential errors.
+
+### Changed
+- `PostToolUse` micro-checks run Auto-Compile before starting the 30 ms watchdog, so lock wait and rebuild time never consume the single-file budget; `MicroCheckResult.auto_compiled` records that a rebuild happened.
+- Bilingual documentation (English and Simplified Chinese) now covers Auto-Compile, `min_version` / `.sker-version`, Monorepo usage, npm/PyPI/`cargo-binstall`/`mise` installation, `.sker/bin/skerw`, MCP/Hook resolution, shared Git hooks, and troubleshooting.
+
+### Compatibility
+- The `sker check --ci` invocation, exit codes, atomic report writing, and CheckReport schema are unchanged; v0.2 commands and adjudication semantics remain backward compatible.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added

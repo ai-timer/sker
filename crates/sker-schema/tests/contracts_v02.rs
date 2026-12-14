@@ -422,6 +422,7 @@ impl MicroChecker for MockMicroChecker {
             degraded_reason: None,
             p95_latency_ms: Some(15),
             additional_context: None,
+            auto_compiled: false,
         }
     }
 }
@@ -584,6 +585,7 @@ fn test_capture_and_microcheck_serialization() {
         degraded_reason: None,
         p95_latency_ms: Some(25),
         additional_context: Some("Warning: unparameterized query".into()),
+        auto_compiled: false,
     };
     let json = serde_json::to_string(&res).unwrap();
     let de: MicroCheckResult = serde_json::from_str(&json).unwrap();

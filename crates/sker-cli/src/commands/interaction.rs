@@ -1,17 +1,35 @@
-use super::{atomic_json, bundle, find_repo};
+use super::support;
 use anyhow::{Context, Result, bail};
 use sker_retriever::IntentRetriever;
 use sker_schema::*;
 use std::{fs, path::Path};
 
+/// Resolves the workspace and returns a bundle that is guaranteed to be current,
+/// unless the caller pinned an explicit archive with `--bundle`.
+fn fresh_bundle(
+    path: Option<&Path>,
+    bundle_override: Option<&Path>,
+    no_auto_compile: bool,
+) -> Result<(sker_schema::MonorepoScope, RuleBundle)> {
+    let scope = support::discover_scope(path)?;
+    support::check_min_version(&scope)?;
+    if bundle_override.is_none() {
+        support::freshness_guard(&scope, no_auto_compile)
+            .ensure_fresh()
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+    }
+    let bundle = support::bundle_in_scope(&scope, bundle_override)?;
+    Ok((scope, bundle))
+}
+
 pub fn consult(
-    path: &Path,
+    path: Option<&Path>,
     bundle_override: Option<&Path>,
     intent: &str,
     paths: &[String],
+    no_auto_compile: bool,
 ) -> Result<()> {
-    let repo = find_repo(path)?;
-    let b = super::support::bundle_with_override(&repo, bundle_override)?;
+    let (scope, b) = fresh_bundle(path, bundle_override, no_auto_compile)?;
     validate_query_paths(paths)?;
     let retriever = sker_retriever::TantivyRetriever::default();
     let query = ConsultQuery {
@@ -25,7 +43,7 @@ pub fn consult(
     };
     let res = retriever.consult(&b, &query)?;
     super::telemetry::report_event_with_counters_async(
-        &repo,
+        &scope.active_root,
         "consult",
         &b.bundle_sha256,
         0,
@@ -41,9 +59,13 @@ pub fn consult(
     Ok(())
 }
 
-pub fn search(path: &Path, bundle_override: Option<&Path>, query: &str) -> Result<()> {
-    let repo = find_repo(path)?;
-    let b = super::support::bundle_with_override(&repo, bundle_override)?;
+pub fn search(
+    path: Option<&Path>,
+    bundle_override: Option<&Path>,
+    query: &str,
+    no_auto_compile: bool,
+) -> Result<()> {
+    let (scope, b) = fresh_bundle(path, bundle_override, no_auto_compile)?;
     let retriever = sker_retriever::TantivyRetriever::default();
     let q = SearchQuery {
         query: query.to_string(),
@@ -53,7 +75,7 @@ pub fn search(path: &Path, bundle_override: Option<&Path>, query: &str) -> Resul
     };
     let res = retriever.search(&b, &q)?;
     super::telemetry::report_event_async(
-        &repo,
+        &scope.active_root,
         "search",
         &b.bundle_sha256,
         0,
@@ -67,9 +89,9 @@ pub fn search(path: &Path, bundle_override: Option<&Path>, query: &str) -> Resul
     Ok(())
 }
 
-pub fn attest(path: &Path, semantic: &str, output: Option<&Path>) -> Result<()> {
-    let repo = find_repo(path)?;
-    let b = bundle(&repo)?;
+pub fn attest(path: Option<&Path>, semantic: &str, output: Option<&Path>) -> Result<()> {
+    let (scope, b) = fresh_bundle(path, None, false)?;
+    let repo = support::repository_root(&scope);
     let explicit_base = std::env::var("GITHUB_BASE_SHA").ok();
     let diff_result = sker_analyzer::compute_diff(
         repo.to_str().context("non-UTF8 repository path")?,
@@ -105,7 +127,7 @@ pub fn attest(path: &Path, semantic: &str, output: Option<&Path>) -> Result<()> 
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     let outcome = if has_escalate { "escalate" } else { "pass" };
     super::telemetry::report_event_with_counters_async(
-        &repo,
+        &scope.active_root,
         "attest",
         &b.bundle_sha256,
         0,
@@ -114,16 +136,15 @@ pub fn attest(path: &Path, semantic: &str, output: Option<&Path>) -> Result<()> 
         outcome,
     );
     if let Some(out) = output {
-        atomic_json(out, &credential)?;
+        super::atomic_json(out, &credential)?;
     } else {
         println!("{}", serde_json::to_string_pretty(&credential)?);
     }
     Ok(())
 }
 
-pub fn propose(path: &Path, entry: &Path, rationale: &str) -> Result<()> {
-    let repo = find_repo(path)?;
-    let b = bundle(&repo)?;
+pub fn propose(path: Option<&Path>, entry: &Path, rationale: &str) -> Result<()> {
+    let (scope, b) = fresh_bundle(path, None, false)?;
     let raw = fs::read(entry)?;
     let rule: RuleEntry = serde_yaml_ng::from_slice(&raw)?;
     rule.validate()?;
@@ -136,20 +157,26 @@ pub fn propose(path: &Path, entry: &Path, rationale: &str) -> Result<()> {
         based_on_bundle_sha256: Some(HashDigest::new(b.bundle_sha256.clone())?),
         created_at: Timestamp::now(),
     };
-    let pdir = repo.join(".sker/proposals");
+    let pdir = scope.active_root.join(".sker/proposals");
     fs::create_dir_all(&pdir)?;
-    atomic_json(
+    super::atomic_json(
         &pdir.join(format!("{}.json", proposal.proposal_id)),
         &proposal,
     )?;
-    super::telemetry::report_event_async(&repo, "proposal", &b.bundle_sha256, 0, "pass");
+    super::telemetry::report_event_async(
+        &scope.active_root,
+        "proposal",
+        &b.bundle_sha256,
+        0,
+        "pass",
+    );
     println!("saved proposal {}", proposal.proposal_id);
     Ok(())
 }
 
-pub fn replay(path: &Path, from: &str, to: &str) -> Result<()> {
-    let repo = find_repo(path)?;
-    let b = bundle(&repo)?;
+pub fn replay(path: Option<&Path>, from: &str, to: &str) -> Result<()> {
+    let (scope, b) = fresh_bundle(path, None, false)?;
+    let repo = support::repository_root(&scope);
     let revisions = sker_analyzer::list_commits_in_range(
         repo.to_str().context("non-UTF8 repository path")?,
         from,
@@ -173,7 +200,7 @@ pub fn replay(path: &Path, from: &str, to: &str) -> Result<()> {
                 baseline: vec![],
                 now: Timestamp::now(),
             };
-            if let Ok(report) = sker_analyzer::Analyzer.analyze(&b, &req) {
+            if let Ok(report) = sker_analyzer::Analyzer.analyze_with_scope(&b, &req, &scope) {
                 triggered = report.findings.into_iter().map(|f| f.rule_id).collect();
                 complete = report.analysis.complete;
             }
@@ -188,7 +215,7 @@ pub fn replay(path: &Path, from: &str, to: &str) -> Result<()> {
         });
     }
     let report = sker_analyzer::replay(&commits, from, to, &b.bundle_sha256);
-    super::telemetry::report_event_async(&repo, "replay", &b.bundle_sha256, 0, "pass");
+    super::telemetry::report_event_async(&scope.active_root, "replay", &b.bundle_sha256, 0, "pass");
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

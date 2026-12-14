@@ -3,11 +3,12 @@ use ast_grep_language::{Go, Python, Rust, SupportLang, Tsx, Yaml};
 use globset::Glob;
 use sker_schema::{
     AnalysisError, AnalysisRequest, AnalysisSummary, BaselineItem, CheckFinding, CheckReport,
-    CheckStatus, FindingDisposition, RuleBundle, RuleSeverity, RuleTrack, Timestamp,
-    compute_diff_tree_hash,
+    CheckStatus, FindingDisposition, MonorepoScope, RuleBundle, RuleEntry, RuleSeverity, RuleTrack,
+    Timestamp, compute_diff_tree_hash,
 };
 
 use crate::baseline::MatchAnchor;
+use crate::scope::{ResolvedPath, ScopeBasis};
 
 pub(crate) const DEADLINE_EXCEEDED_DETAIL: &str = "analysis deadline exceeded";
 
@@ -46,6 +47,20 @@ pub(crate) fn analyze_with_deadline(
     request: &AnalysisRequest,
     deadline: Option<std::time::Instant>,
 ) -> Result<CheckReport, AnalysisError> {
+    analyze_with_basis(
+        bundle,
+        request,
+        &ScopeBasis::from_repository_root(&request.repository_root),
+        deadline,
+    )
+}
+
+pub(crate) fn analyze_with_basis(
+    bundle: &RuleBundle,
+    request: &AnalysisRequest,
+    basis: &ScopeBasis,
+    deadline: Option<std::time::Instant>,
+) -> Result<CheckReport, AnalysisError> {
     check_deadline(deadline, "<analysis>")?;
 
     let mut findings_with_anchor = Vec::new();
@@ -80,10 +95,13 @@ pub(crate) fn analyze_with_deadline(
             continue;
         }
         let src = String::from_utf8_lossy(&file.new_blob);
+        let path = basis.resolve(&file.path);
         let ctx = CheckFileContext {
             file,
             lines: &lines,
             bundle,
+            basis,
+            path,
             now: request.now,
             deadline,
         };
@@ -125,15 +143,8 @@ pub(crate) fn analyze_with_deadline(
                     for rule in &bundle.rules {
                         check_deadline(deadline, &rule.rule_id)?;
                         if rule.track == RuleTrack::Deterministic
-                            && path_matches(
-                                &rule.scope.include_paths,
-                                &rule.scope.exclude_paths,
-                                &file.path,
-                            )
-                            && !rule
-                                .exemptions
-                                .iter()
-                                .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
+                            && ctx.path.scope_matches(&rule.scope)
+                            && !ctx.path.is_exempt(&rule.exemptions)
                         {
                             scoped = true;
                             break;
@@ -150,7 +161,7 @@ pub(crate) fn analyze_with_deadline(
     }
 
     check_deadline(deadline, "<signals>")?;
-    for sig_finding in crate::signals::extract(bundle, request, deadline)? {
+    for sig_finding in crate::signals::extract(bundle, request, basis, deadline)? {
         check_deadline(deadline, &sig_finding.rule_id)?;
         let msg = sig_finding.message.clone();
         findings_with_anchor.push((
@@ -166,7 +177,7 @@ pub(crate) fn analyze_with_deadline(
     check_deadline(deadline, "<signals>")?;
 
     check_deadline(deadline, "<baseline>")?;
-    crate::baseline::apply(&mut findings_with_anchor, &request.baseline);
+    crate::baseline::apply(&mut findings_with_anchor, &request.baseline, basis);
     check_deadline(deadline, "<baseline>")?;
 
     let mut findings: Vec<CheckFinding> =
@@ -219,40 +230,90 @@ pub fn generate_baseline(
     bundle: &RuleBundle,
     request: &AnalysisRequest,
 ) -> Result<Vec<BaselineItem>, AnalysisError> {
+    generate_baseline_with_basis(
+        bundle,
+        request,
+        &ScopeBasis::from_repository_root(&request.repository_root),
+    )
+}
+
+pub fn generate_baseline_with_scope(
+    bundle: &RuleBundle,
+    request: &AnalysisRequest,
+    scope: &MonorepoScope,
+) -> Result<Vec<BaselineItem>, AnalysisError> {
+    generate_baseline_with_basis(
+        bundle,
+        request,
+        &ScopeBasis::from_scope(scope, &request.repository_root),
+    )
+}
+
+fn generate_baseline_with_basis(
+    bundle: &RuleBundle,
+    request: &AnalysisRequest,
+    basis: &ScopeBasis,
+) -> Result<Vec<BaselineItem>, AnalysisError> {
     let mut items = Vec::new();
     for file in &request.diff {
-        let src = String::from_utf8_lossy(&file.new_blob);
         let ext = file.path.rsplit('.').next().unwrap_or("");
+        let path = basis.resolve(&file.path);
         if is_dockerfile(&file.path) {
-            collect_baseline_dockerfile(&src, file, bundle, request.now, &mut items);
+            collect_baseline_dockerfile(file, bundle, basis, &path, request.now, &mut items)?;
         } else {
             match ext {
-                "go" => collect_baseline_lang(Go, &src, file, bundle, request.now, &mut items),
-                "py" => collect_baseline_lang(Python, &src, file, bundle, request.now, &mut items),
+                "go" => {
+                    collect_baseline_lang(Go, file, bundle, basis, &path, request.now, &mut items)?
+                }
+                "py" => collect_baseline_lang(
+                    Python,
+                    file,
+                    bundle,
+                    basis,
+                    &path,
+                    request.now,
+                    &mut items,
+                )?,
                 "ts" | "tsx" | "js" | "jsx" => {
-                    collect_baseline_lang(Tsx, &src, file, bundle, request.now, &mut items)
+                    collect_baseline_lang(Tsx, file, bundle, basis, &path, request.now, &mut items)?
                 }
-                "yaml" | "yml" => {
-                    collect_baseline_lang(Yaml, &src, file, bundle, request.now, &mut items)
-                }
-                "rs" => collect_baseline_lang(Rust, &src, file, bundle, request.now, &mut items),
+                "yaml" | "yml" => collect_baseline_lang(
+                    Yaml,
+                    file,
+                    bundle,
+                    basis,
+                    &path,
+                    request.now,
+                    &mut items,
+                )?,
+                "rs" => collect_baseline_lang(
+                    Rust,
+                    file,
+                    bundle,
+                    basis,
+                    &path,
+                    request.now,
+                    &mut items,
+                )?,
                 "tf" | "hcl" => collect_baseline_lang(
                     ast_grep_language::Hcl,
-                    &src,
                     file,
                     bundle,
+                    basis,
+                    &path,
                     request.now,
                     &mut items,
-                ),
+                )?,
                 "java" => collect_baseline_lang(
                     ast_grep_language::Java,
-                    &src,
                     file,
                     bundle,
+                    basis,
+                    &path,
                     request.now,
                     &mut items,
-                ),
-                "sql" => collect_baseline_sql(&src, file, bundle, request.now, &mut items),
+                )?,
+                "sql" => collect_baseline_sql(file, bundle, basis, &path, request.now, &mut items)?,
                 _ => {}
             }
         }
@@ -266,6 +327,8 @@ struct CheckFileContext<'a> {
     file: &'a sker_schema::DiffEntry,
     lines: &'a [u32],
     bundle: &'a RuleBundle,
+    basis: &'a ScopeBasis,
+    path: ResolvedPath,
     now: Timestamp,
     deadline: Option<std::time::Instant>,
 }
@@ -291,15 +354,8 @@ where
     for rule in &bundle.rules {
         check_deadline(deadline, &rule.rule_id)?;
         if rule.track != RuleTrack::Deterministic
-            || !path_matches(
-                &rule.scope.include_paths,
-                &rule.scope.exclude_paths,
-                &file.path,
-            )
-            || rule
-                .exemptions
-                .iter()
-                .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
+            || !ctx.path.scope_matches(&rule.scope)
+            || ctx.path.is_exempt(&rule.exemptions)
         {
             continue;
         }
@@ -321,20 +377,12 @@ where
         let mut matched_spans = std::collections::HashSet::new();
 
         // 1. Try detector YAML via ast-grep-config
-        let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref()?;
-            if det.contains('\n')
-                || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
-            {
-                Some(det)
-            } else {
-                None
-            }
-        });
+        check_deadline(deadline, &rule.rule_id)?;
+        let det_yaml = detector_yaml(rule, ctx.basis)?;
         check_deadline(deadline, &rule.rule_id)?;
         if let Some(yaml) = det_yaml
             && let Ok(configs) =
-                ast_grep_config::from_yaml_string::<SupportLang>(yaml, &Default::default())
+                ast_grep_config::from_yaml_string::<SupportLang>(&yaml, &Default::default())
         {
             check_deadline(deadline, &rule.rule_id)?;
             for config in configs {
@@ -473,43 +521,34 @@ where
 
 fn collect_baseline_lang<L>(
     lang: L,
-    src: &str,
     file: &sker_schema::DiffEntry,
     bundle: &RuleBundle,
+    basis: &ScopeBasis,
+    path: &ResolvedPath,
     now: Timestamp,
     out: &mut Vec<BaselineItem>,
-) where
+) -> Result<(), AnalysisError>
+where
     L: ast_grep_core::Language + LanguageExt + Clone,
 {
-    let root = lang.ast_grep(src);
+    let src = String::from_utf8_lossy(&file.new_blob);
+    let root = lang.ast_grep(&src);
     for rule in bundle.rules.iter().filter(|r| {
         r.track == RuleTrack::Deterministic
-            && path_matches(&r.scope.include_paths, &r.scope.exclude_paths, &file.path)
-            && !r
-                .exemptions
-                .iter()
-                .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
+            && path.scope_matches(&r.scope)
+            && !path.is_exempt(&r.exemptions)
     }) {
         let mut matched_spans = std::collections::HashSet::new();
 
         // 1. Try detector_content
-        let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref()?;
-            if det.contains('\n')
-                || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
-            {
-                Some(det)
-            } else {
-                None
-            }
-        });
+        let det_yaml = detector_yaml(rule, basis)?;
         if let Some(yaml) = det_yaml
             && let Ok(configs) =
-                ast_grep_config::from_yaml_string::<SupportLang>(yaml, &Default::default())
+                ast_grep_config::from_yaml_string::<SupportLang>(&yaml, &Default::default())
         {
             for config in configs {
                 let clang = config.language;
-                let cgrep = clang.ast_grep(src);
+                let cgrep = clang.ast_grep(&src);
                 if let Ok(matcher) = config.get_matcher(&Default::default()) {
                     for n in cgrep.root().find_all(matcher) {
                         let start = n.start_pos().line() as u32 + 1;
@@ -580,6 +619,7 @@ fn collect_baseline_lang<L>(
             }
         }
     }
+    Ok(())
 }
 
 pub(crate) fn enclosing_symbol<D: ast_grep_core::Doc>(
@@ -652,15 +692,8 @@ fn check_sql_file(
     for rule in &bundle.rules {
         check_deadline(deadline, &rule.rule_id)?;
         if rule.track != RuleTrack::Deterministic
-            || !path_matches(
-                &rule.scope.include_paths,
-                &rule.scope.exclude_paths,
-                &file.path,
-            )
-            || rule
-                .exemptions
-                .iter()
-                .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
+            || !ctx.path.scope_matches(&rule.scope)
+            || ctx.path.is_exempt(&rule.exemptions)
         {
             continue;
         }
@@ -685,20 +718,15 @@ fn check_sql_file(
             .map(|s| s.pattern.as_str())
             .find(|p| !p.is_empty())
             .unwrap_or("");
-        let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref()?;
-            if det.contains('\n')
-                || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
-            {
-                Some(det)
-            } else {
-                None
-            }
-        });
+        let det_yaml = detector_yaml(rule, ctx.basis)?;
 
         check_deadline(deadline, &rule.rule_id)?;
-        let violations =
-            crate::lang::sql::check_sql_rules_with_deadline(src, pattern, det_yaml, deadline)?;
+        let violations = crate::lang::sql::check_sql_rules_with_deadline(
+            src,
+            pattern,
+            det_yaml.as_deref(),
+            deadline,
+        )?;
         check_deadline(deadline, &rule.rule_id)?;
         for v in violations {
             check_deadline(deadline, &rule.rule_id)?;
@@ -754,15 +782,8 @@ fn check_dockerfile_file(
     for rule in &bundle.rules {
         check_deadline(deadline, &rule.rule_id)?;
         if rule.track != RuleTrack::Deterministic
-            || !path_matches(
-                &rule.scope.include_paths,
-                &rule.scope.exclude_paths,
-                &file.path,
-            )
-            || rule
-                .exemptions
-                .iter()
-                .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
+            || !ctx.path.scope_matches(&rule.scope)
+            || ctx.path.is_exempt(&rule.exemptions)
         {
             continue;
         }
@@ -787,19 +808,11 @@ fn check_dockerfile_file(
             .map(|s| s.pattern.as_str())
             .find(|p| !p.is_empty())
             .unwrap_or("");
-        let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref()?;
-            if det.contains('\n')
-                || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
-            {
-                Some(det)
-            } else {
-                None
-            }
-        });
+        let det_yaml = detector_yaml(rule, ctx.basis)?;
 
         check_deadline(deadline, &rule.rule_id)?;
-        let violations = crate::lang::dockerfile::check_dockerfile_rules(src, pattern, det_yaml);
+        let violations =
+            crate::lang::dockerfile::check_dockerfile_rules(src, pattern, det_yaml.as_deref());
         check_deadline(deadline, &rule.rule_id)?;
         for v in violations {
             check_deadline(deadline, &rule.rule_id)?;
@@ -845,19 +858,18 @@ fn check_dockerfile_file(
 }
 
 fn collect_baseline_sql(
-    src: &str,
     file: &sker_schema::DiffEntry,
     bundle: &RuleBundle,
+    basis: &ScopeBasis,
+    path: &ResolvedPath,
     now: Timestamp,
     out: &mut Vec<BaselineItem>,
-) {
+) -> Result<(), AnalysisError> {
+    let src = String::from_utf8_lossy(&file.new_blob);
     for rule in bundle.rules.iter().filter(|r| {
         r.track == RuleTrack::Deterministic
-            && path_matches(&r.scope.include_paths, &r.scope.exclude_paths, &file.path)
-            && !r
-                .exemptions
-                .iter()
-                .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
+            && path.scope_matches(&r.scope)
+            && !path.is_exempt(&r.exemptions)
     }) {
         let pattern = rule
             .signals
@@ -865,17 +877,8 @@ fn collect_baseline_sql(
             .map(|s| s.pattern.as_str())
             .find(|p| !p.is_empty())
             .unwrap_or("");
-        let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref()?;
-            if det.contains('\n')
-                || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
-            {
-                Some(det)
-            } else {
-                None
-            }
-        });
-        let violations = crate::lang::sql::check_sql_rules(src, pattern, det_yaml);
+        let det_yaml = detector_yaml(rule, basis)?;
+        let violations = crate::lang::sql::check_sql_rules(&src, pattern, det_yaml.as_deref());
         for v in violations {
             let norm = v.statement.split_whitespace().collect::<Vec<_>>().join(" ");
             let hash = blake3::hash(norm.as_bytes()).to_hex().to_string();
@@ -891,22 +894,22 @@ fn collect_baseline_sql(
             });
         }
     }
+    Ok(())
 }
 
 fn collect_baseline_dockerfile(
-    src: &str,
     file: &sker_schema::DiffEntry,
     bundle: &RuleBundle,
+    basis: &ScopeBasis,
+    path: &ResolvedPath,
     now: Timestamp,
     out: &mut Vec<BaselineItem>,
-) {
+) -> Result<(), AnalysisError> {
+    let src = String::from_utf8_lossy(&file.new_blob);
     for rule in bundle.rules.iter().filter(|r| {
         r.track == RuleTrack::Deterministic
-            && path_matches(&r.scope.include_paths, &r.scope.exclude_paths, &file.path)
-            && !r
-                .exemptions
-                .iter()
-                .any(|e| e.paths.iter().any(|p| glob(p, &file.path)))
+            && path.scope_matches(&r.scope)
+            && !path.is_exempt(&r.exemptions)
     }) {
         let pattern = rule
             .signals
@@ -914,17 +917,9 @@ fn collect_baseline_dockerfile(
             .map(|s| s.pattern.as_str())
             .find(|p| !p.is_empty())
             .unwrap_or("");
-        let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref()?;
-            if det.contains('\n')
-                || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
-            {
-                Some(det)
-            } else {
-                None
-            }
-        });
-        let violations = crate::lang::dockerfile::check_dockerfile_rules(src, pattern, det_yaml);
+        let det_yaml = detector_yaml(rule, basis)?;
+        let violations =
+            crate::lang::dockerfile::check_dockerfile_rules(&src, pattern, det_yaml.as_deref());
         for v in violations {
             let norm = v
                 .instruction
@@ -944,6 +939,36 @@ fn collect_baseline_dockerfile(
             });
         }
     }
+    Ok(())
+}
+
+/// Resolves the detector YAML of a rule: inlined content first, then inline
+/// YAML in `detector`, then a detector file resolved against every basis root.
+pub(crate) fn detector_yaml(
+    rule: &RuleEntry,
+    basis: &ScopeBasis,
+) -> Result<Option<String>, AnalysisError> {
+    if let Some(content) = rule.detector_content.as_deref() {
+        return Ok(Some(content.to_string()));
+    }
+    let Some(reference) = rule.detector.as_deref() else {
+        return Ok(None);
+    };
+    if is_inline_detector_yaml(reference) {
+        return Ok(Some(reference.to_string()));
+    }
+    basis
+        .read_detector(reference)
+        .map(Some)
+        .map_err(|detail| AnalysisError::RuleEvaluation {
+            rule_id: rule.rule_id.clone(),
+            detail,
+        })
+}
+
+fn is_inline_detector_yaml(value: &str) -> bool {
+    value.contains('\n')
+        || (value.contains(':') && !value.ends_with(".yaml") && !value.ends_with(".yml"))
 }
 
 #[cfg(test)]
@@ -1049,10 +1074,13 @@ mod tests {
         let request = test_request();
         let bundle = test_bundle();
         let file = &request.diff[0];
+        let basis = ScopeBasis::from_repository_root(&request.repository_root);
         let ctx = CheckFileContext {
             file,
             lines: &file.added_lines,
             bundle: &bundle,
+            basis: &basis,
+            path: basis.resolve(&file.path),
             now: request.now,
             deadline: Some(Instant::now() - Duration::from_secs(1)),
         };

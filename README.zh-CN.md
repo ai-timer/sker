@@ -48,25 +48,67 @@ flowchart LR
 
 ---
 
+## v0.3.0 新特性速览
+
+- **透明按需 Auto-Compile**：`check`、`consult`、`search`、`hook`、`mcp` 会比对源码指纹（`.sker.yaml` 链 + `.sker.lock` + `.sker/rules/**` + `.sker/detectors/**`）与已编译产物，缺失或过期时静默重建 `.sker/bundle.rkyv`；并发进程由 `.sker/.compile.lock` 独占锁串行化，且**绝不改脏受 Git 跟踪的 `AGENTS.md` / `SKILL.md`**。
+- **CI 只读门禁**：`sker compile --check` 只读校验产物新鲜度与投影漂移（退出码 `0` / `1` / `2`，不写工作区）；`--no-auto-compile` 可在严格只读流水线中禁止隐式重建。
+- **版本防错配**：`.sker/bundle.rkyv` 携带 16 字节魔数/Schema 版本头（旧版 v0.2 缓存自动安全重建，不再报晦涩的 `corrupt bundle archive`）；`.sker.yaml` 的 `min_version` 或 `.sker-version` 文件会在二进制版本过低时立即阻断并给出升级指引。
+- **Monorepo 开箱即用**：不传 `--repo` 时自当前目录逐层向上查找最近的 `.sker.yaml`（到 `.git` 边界停止），产物落盘于该活跃目录，并从 `.git` 根向内继承祖先规则；子包可追加或收紧规则，但**不得静默降级祖先 `BLOCK` 级强制规则**。
+- **零摩擦多生态分发**：零脚本 npm 包、预编译 PyPI Wheel、`cargo-binstall` 元数据、`mise` 版本锁定，以及便携 `.sker/bin/skerw` Wrapper 与统一的 MCP/Hook 解析链。
+
+---
+
 ## 快速安装
 
-### 方式一：官方一键安装（推荐，macOS & Linux）
+> 以下各渠道分发的是同一份 `v0.3.0` 二进制。npm 与 PyPI 产物均由同版本 GitHub Release 归档打包，二进制与发布 `sha256.sum` 完全一致。
+
+### 方式一：npm（Node.js / TypeScript 项目，零安装脚本）
 ```bash
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.2.1/sker-installer.sh | sh
+npm install --save-dev @ai-timer/sker
+npx --no-install sker --version
+```
+在 `npm install --ignore-scripts` 下 100% 可用：主包通过 `optionalDependencies` 声明五个平台子包（`darwin-arm64`、`darwin-x64`、`linux-x64-musl`、`linux-arm64-musl`、`win32-x64`），**不含任何安装期生命周期脚本**。
+
+### 方式二：PyPI（Python 与多语言项目，预编译二进制 Wheel）
+```bash
+pip install sker-cli
+uvx --from sker-cli sker --version
+```
+无需 Rust 工具链，也无需 C 编译器。
+
+### 方式三：cargo-binstall（Rust 项目，免编译）
+```bash
+cargo binstall --git https://github.com/ai-timer/sker sker
 ```
 
-### 方式二：Homebrew (macOS)
+### 方式四：mise（团队统一版本锁定）
+```toml
+# .mise.toml
+[tools]
+"ubi:ai-timer/sker" = "0.3.0"
+```
+```bash
+mise install
+sker --version
+```
+
+### 方式五：官方一键安装（macOS & Linux）
+```bash
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.3.0/sker-installer.sh | sh
+```
+
+### 方式六：Homebrew (macOS)
 ```bash
 brew install ai-timer/tap/sker
 ```
 
-> 上述安装地址对应当前已发布的 `v0.2.1`，包含 7 大语言栈内置预设、规则预览/定制导入、远端同步、capture、混合检索、HTTP MCP、PostToolUse 与治理功能；详见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
-
-### v0.2 源码构建
+### 源码构建
 ```bash
 cargo build --release -p sker
 ./target/release/sker --version
 ```
+
+> **不想强制全局安装？** 执行一次 `sker init --wrapper` 并提交 `.sker/bin/skerw`（及 `.sker/bin/skerw.cmd`）：队友与 AI 宿主可直接执行该脚本，无需预装 CLI。详见 [Agent 深度集成](docs/zh-CN/agent-integration.md)。
 
 ---
 
@@ -74,7 +116,7 @@ cargo build --release -p sker
 
 ```bash
 # 1. 在项目根目录初始化 Sker 规约与 Agent 指导（自动生成 .sker.yaml、引导块与初始 bundle）
-sker init
+sker init --with-presets
 
 # 2. 检查开发环境就绪状态
 sker doctor
@@ -82,7 +124,7 @@ sker doctor
 # 3. 冻结存量代码债务（后续日常检查仅关注 Git 增量 diff）
 sker baseline freeze
 
-# 4. 执行本地增量检查（毫秒级输出，扫描工作区全部新增/修改行）
+# 4. 执行本地增量检查（缺失/过期的 bundle 由 Auto-Compile 静默重建）
 sker check
 
 # 5. Agent 规划前检索相关防踩坑提示
@@ -91,7 +133,17 @@ sker consult "use raw sql query" src/db/
 # 6. 按需启用更多 Agent 集成（claude / codex / cursor / codebuddy / windsurf / opencode ...）
 sker agent list
 sker agent add codebuddy
+
+# 7. 可选：生成可提交的便携 Wrapper，队友无需全局安装
+sker init --wrapper
+
+# 8. 可选：CI 只读漂移门禁
+sker compile --check
 ```
+
+> **Auto-Compile**：`git clone` / `git pull` 之后，`check` / `consult` / `search` / `hook` / `mcp` 会自动重建 `.sker/bundle.rkyv`，无需手动执行 `sker compile`；在严格只读流水线中可传 `--no-auto-compile` 禁止隐式重建。
+
+> **Monorepo**：可在任意子目录直接运行。不传 `--repo` 时，Sker 自当前目录向上查找最近的 `.sker.yaml`（到 `.git` 边界停止），产物落盘于该活跃目录并继承祖先规则；子包可追加或收紧规则，但不得降级祖先 `BLOCK` 规则。显式 `--repo <path>` 始终优先。
 
 ---
 
@@ -121,14 +173,22 @@ jobs:
         with:
           fetch-depth: 0 # 拉取完整 Git 历史
 
+      - name: Install Sker CLI（显式锁定版本）
+        run: pip install sker-cli==0.3.0   # 或：npm install --save-dev @ai-timer/sker@0.3.0
+
+      - name: Verify compiled bundle and projections（只读）
+        run: sker compile --check
+
       - name: Run Sker CI Check
-        uses: ai-timer/sker/action@v0.2.1
+        uses: ai-timer/sker/action@v0.3.0
         with:
           sker-path: sker
           sarif-file: sker-results.sarif
           report-file: sker-check-report.json
           protected-agent-label: agent-authored
 ```
+
+> `sker compile --check` 不写工作区：产物过期或 `AGENTS.md` / `SKILL.md` 投影漂移时退出码为 `1`；配置非法或 `min_version` 不满足时退出码为 `2`。
 
 ---
 
@@ -140,10 +200,10 @@ jobs:
 
 ```bash
 mkdir -p sker-ledger && cd sker-ledger
-curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.2.1/apps/sker-ledger/docker-compose.yml
-curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.2.1/apps/sker-ledger/.env.example
+curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.3.0/apps/sker-ledger/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.3.0/apps/sker-ledger/.env.example
 cp .env.example .env        # 编辑设置 LEDGER_BEARER_TOKEN
-docker compose up -d        # 默认拉取公开镜像 ghcr.io/ai-timer/sker-ledger:v0.2.1
+docker compose up -d        # 默认拉取公开镜像 ghcr.io/ai-timer/sker-ledger:v0.3.0
 # 治理看板: http://localhost:8080/dashboard
 ```
 

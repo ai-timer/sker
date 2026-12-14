@@ -42,6 +42,12 @@ fn end_to_end_multilang_changed_lines_baseline_semantic_and_sarif() {
     git(&["config", "user.name", "Sker E2E Test"]);
 
     fs::create_dir_all(repo.join(".sker/rules")).unwrap();
+    // Scope discovery walks upward to the nearest `.sker.yaml`.
+    fs::write(
+        repo.join(".sker.yaml"),
+        "schema_version: sker.config/v1\nlanguages: []\nagents: []\nrules: []\n",
+    )
+    .unwrap();
     fs::create_dir_all(repo.join("services/go")).unwrap();
     fs::create_dir_all(repo.join("services/py")).unwrap();
     fs::create_dir_all(repo.join("services/ts")).unwrap();
@@ -565,7 +571,47 @@ tags: []
 #[test]
 fn pre_tool_use_hook_protocol_and_hard_block_filtering() {
     let repo = temp_repo();
-    fs::create_dir_all(repo.join(".sker")).unwrap();
+    fs::create_dir_all(repo.join(".sker/rules")).unwrap();
+    // The hook resolves its workspace by upward discovery and Auto-Compiles a
+    // verified bundle, so the guardrail must come from a real rule.
+    fs::write(
+        repo.join(".sker.yaml"),
+        "schema_version: sker.config/v1\nlanguages: []\nagents: []\nrules: []\n",
+    )
+    .unwrap();
+    let auth_guard_rule = r#"
+schema_version: sker.entry/v1
+rule_id: e2e.hook.auth-guard
+version: 1.0.0
+title: Authentication paths require explicit review
+domain: security
+description: Edits under src/auth must be reviewed before proceeding.
+severity: BLOCK
+track: semantic
+scope:
+  include_paths: ["src/auth/**"]
+signals:
+  - signal_id: auth-edit
+    languages: [rust]
+    description: authentication module edit
+    pattern: "fn $NAME()"
+exemptions: []
+overrides: []
+fixtures: []
+compliant_alternatives: ["consult sker rules before editing authentication code"]
+lifecycle:
+  kind: ordinary
+  cooldown_hours: 24
+consult:
+  synonyms: []
+  keywords: []
+tags: [security]
+"#;
+    fs::write(
+        repo.join(".sker/rules/auth-guard.yaml"),
+        auth_guard_rule.trim(),
+    )
+    .unwrap();
 
     // 1. PreToolUse for sker_* tool must output clean protocol JSON and never block
     let input_sker_consult = serde_json::json!({

@@ -1,5 +1,7 @@
 use sker_schema::{BaselineItem, CheckFinding};
 
+use crate::scope::ScopeBasis;
+
 #[derive(Debug, Clone)]
 pub(crate) struct MatchAnchor {
     pub syntax_anchor: Option<String>,
@@ -8,7 +10,11 @@ pub(crate) struct MatchAnchor {
     pub hash: String,
 }
 
-pub(crate) fn apply(findings: &mut [(CheckFinding, MatchAnchor)], baseline: &[BaselineItem]) {
+pub(crate) fn apply(
+    findings: &mut [(CheckFinding, MatchAnchor)],
+    baseline: &[BaselineItem],
+    basis: &ScopeBasis,
+) {
     let mut consumed = vec![false; baseline.len()];
     for (finding, anchor) in findings.iter_mut() {
         if finding.disposition == sker_schema::FindingDisposition::BaselineSuppressed {
@@ -30,7 +36,7 @@ pub(crate) fn apply(findings: &mut [(CheckFinding, MatchAnchor)], baseline: &[Ba
                     && (item.normalized_fragment == anchor.hash
                         || item.normalized_fragment == anchor.norm);
                 !consumed[*idx]
-                    && item.repository_path == finding.path
+                    && basis.same_path(&item.repository_path, &finding.path)
                     && item.rule_id == finding.rule_id
                     && (is_ast_match || is_message_match)
             })

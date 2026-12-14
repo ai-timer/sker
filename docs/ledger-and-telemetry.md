@@ -23,15 +23,15 @@ As rulebooks grow, stale or noisy rules can create alert fatigue. **Sker Ledger*
 
 ```bash
 mkdir -p sker-ledger && cd sker-ledger
-curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.2.1/apps/sker-ledger/docker-compose.yml
-curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.2.1/apps/sker-ledger/.env.example
+curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.3.0/apps/sker-ledger/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.3.0/apps/sker-ledger/.env.example
 
 # 1. Configure environment variables
 cp .env.example .env
 # Edit .env and set a strong LEDGER_BEARER_TOKEN
 : "${LEDGER_BEARER_TOKEN:?inject LEDGER_BEARER_TOKEN from a secret manager}"
 
-# 2. Start PostgreSQL 16 and Ledger (defaults to v0.2.1; override via SKER_LEDGER_VERSION)
+# 2. Start PostgreSQL 16 and Ledger (defaults to v0.3.0; override via SKER_LEDGER_VERSION)
 docker compose up -d
 
 # 3. Verify readiness
@@ -45,7 +45,7 @@ curl -i http://localhost:8080/healthz
 > docker run -d -p 8080:8080 \
 >   -e DATABASE_URL=postgres://sker:sker@host.docker.internal:5432/sker_ledger \
 >   -e LEDGER_BEARER_TOKEN=your-secret-token \
->   ghcr.io/ai-timer/sker-ledger:v0.2.1
+>   ghcr.io/ai-timer/sker-ledger:v0.3.0
 > ```
 >
 > **Private Enterprise Registries**: Only if mirroring to an internal private registry, authenticate first with `docker login <registry>`.
@@ -78,7 +78,7 @@ Never store tokens in `.sker.yaml`, lockfiles, or logs.
 ### 3.2 GitHub Actions CI
 ```yaml
       - name: Run Sker Governance Gate
-        uses: ai-timer/sker/action@v0.2.1
+        uses: ai-timer/sker/action@v0.3.0
         with:
           sker-path: sker
           sarif-file: sker-results.sarif

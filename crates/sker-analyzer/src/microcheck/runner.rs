@@ -1,11 +1,14 @@
 use sker_schema::{
-    DegradedReason, MicroCheckRequest, MicroCheckResult, MicroCheckVerdict, RuleBundle,
+    DegradedReason, MicroCheckRequest, MicroCheckResult, MicroCheckVerdict, MonorepoScope,
+    RuleBundle,
 };
 use std::{
     fs::File,
     io::Read,
     time::{Duration, Instant},
 };
+
+use crate::scope::{ResolvedPath, ScopeBasis};
 
 pub const BUDGET_MS: u64 = 30;
 pub const MAX_FILE_SIZE_BYTES: usize = 512 * 1024;
@@ -45,6 +48,7 @@ enum InputReadFailure {
 
 fn timeout_result(budget: Duration, elapsed: Duration) -> MicroCheckResult {
     MicroCheckResult {
+        auto_compiled: false,
         hook_event_name: "PostToolUse".into(),
         verdict: MicroCheckVerdict::Degraded,
         rule_ids: vec![],
@@ -74,6 +78,7 @@ fn input_failure_result(failure: InputReadFailure, elapsed: Duration) -> MicroCh
         ),
     };
     MicroCheckResult {
+        auto_compiled: false,
         hook_event_name: "PostToolUse".into(),
         verdict: MicroCheckVerdict::Degraded,
         rule_ids: vec![],
@@ -139,37 +144,72 @@ fn read_input_bytes(
     Ok(bytes)
 }
 
-/// Returns `Ok(true)` if any rule in `bundle` scopes `file_path` without an exemption.
+/// Returns `Ok(true)` if any rule in `bundle` scopes `path` without an exemption.
 /// Returns `Err(())` if the watchdog deadline is exceeded while evaluating globs.
-fn has_scoped_rule(bundle: &RuleBundle, file_path: &str, deadline: Instant) -> Result<bool, ()> {
+fn has_scoped_rule(
+    bundle: &RuleBundle,
+    path: &ResolvedPath,
+    deadline: Instant,
+) -> Result<bool, ()> {
     for rule in &bundle.rules {
         if Instant::now() >= deadline {
             return Err(());
         }
-        if crate::rules::path_matches(
-            &rule.scope.include_paths,
-            &rule.scope.exclude_paths,
-            file_path,
-        ) && !rule
-            .exemptions
-            .iter()
-            .any(|e| e.paths.iter().any(|p| crate::rules::glob(p, file_path)))
-        {
+        if path.scope_matches(&rule.scope) && !path.is_exempt(&rule.exemptions) {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// Executes single-file microcheck with a 30ms watchdog timer and integrity guards.
-pub fn run_microcheck(bundle: &RuleBundle, request: &MicroCheckRequest) -> MicroCheckResult {
-    let budget = Duration::from_millis(request.budget_ms.unwrap_or(BUDGET_MS));
-    run_microcheck_with_budget(bundle, request, budget)
+fn repository_root(request: &MicroCheckRequest) -> String {
+    request.repo_root.clone().unwrap_or_else(|| {
+        std::env::current_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "/".into())
+    })
 }
 
-pub(crate) fn run_microcheck_with_budget(
+/// Executes single-file microcheck with a 30ms watchdog timer and integrity guards.
+pub fn run_microcheck(bundle: &RuleBundle, request: &MicroCheckRequest) -> MicroCheckResult {
+    run_microcheck_with_basis(
+        bundle,
+        request,
+        &ScopeBasis::from_repository_root(&repository_root(request)),
+    )
+}
+
+/// Executes the single-file microcheck against the roots of a Monorepo scope.
+pub fn run_microcheck_with_scope(
     bundle: &RuleBundle,
     request: &MicroCheckRequest,
+    scope: &MonorepoScope,
+) -> MicroCheckResult {
+    run_microcheck_with_basis(
+        bundle,
+        request,
+        &ScopeBasis::from_scope(scope, &repository_root(request)),
+    )
+}
+
+pub(crate) fn run_microcheck_with_basis(
+    bundle: &RuleBundle,
+    request: &MicroCheckRequest,
+    basis: &ScopeBasis,
+) -> MicroCheckResult {
+    run_microcheck_with_basis_and_budget(bundle, request, basis, budget_of(request))
+}
+
+fn budget_of(request: &MicroCheckRequest) -> Duration {
+    Duration::from_millis(request.budget_ms.unwrap_or(BUDGET_MS))
+}
+
+/// The watchdog budget covers only the work started here: any Auto-Compile
+/// stage that ran before this call is already excluded by the entry timestamp.
+pub(crate) fn run_microcheck_with_basis_and_budget(
+    bundle: &RuleBundle,
+    request: &MicroCheckRequest,
+    basis: &ScopeBasis,
     budget: Duration,
 ) -> MicroCheckResult {
     let start = Instant::now();
@@ -178,6 +218,7 @@ pub(crate) fn run_microcheck_with_budget(
     // 1. Tool exemption
     if is_exempt_tool(&request.tool_name) {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Pass,
             rule_ids: vec![],
@@ -191,6 +232,7 @@ pub(crate) fn run_microcheck_with_budget(
     // 2. Time budget check before I/O and parsing
     if start.elapsed() >= budget {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Degraded,
             rule_ids: vec![],
@@ -206,10 +248,11 @@ pub(crate) fn run_microcheck_with_budget(
 
     // 3. Fast globset pruning before disk I/O or parsing when rules are present
     if !bundle.rules.is_empty() {
-        match has_scoped_rule(bundle, &request.file_path, deadline) {
+        match has_scoped_rule(bundle, &basis.resolve(&request.file_path), deadline) {
             Ok(true) => {}
             Ok(false) => {
                 return MicroCheckResult {
+                    auto_compiled: false,
                     hook_event_name: "PostToolUse".into(),
                     verdict: MicroCheckVerdict::Pass,
                     rule_ids: vec![],
@@ -235,6 +278,7 @@ pub(crate) fn run_microcheck_with_budget(
     // 5. Oversize guard
     if raw_bytes.len() > MAX_FILE_SIZE_BYTES {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Degraded,
             rule_ids: vec![],
@@ -253,6 +297,7 @@ pub(crate) fn run_microcheck_with_budget(
     let sample = &raw_bytes[..raw_bytes.len().min(8000)];
     if sample.contains(&0) {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Degraded,
             rule_ids: vec![],
@@ -265,6 +310,7 @@ pub(crate) fn run_microcheck_with_budget(
 
     if bundle.rules.is_empty() {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Pass,
             rule_ids: vec![],
@@ -294,11 +340,7 @@ pub(crate) fn run_microcheck_with_budget(
         modified_lines: vec![],
     };
 
-    let repo_root = request.repo_root.clone().unwrap_or_else(|| {
-        std::env::current_dir()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| "/".into())
-    });
+    let repo_root = repository_root(request);
 
     let req = sker_schema::AnalysisRequest {
         repository_root: repo_root,
@@ -311,6 +353,7 @@ pub(crate) fn run_microcheck_with_budget(
 
     if start.elapsed() >= budget {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Degraded,
             rule_ids: vec![],
@@ -324,7 +367,7 @@ pub(crate) fn run_microcheck_with_budget(
         };
     }
 
-    let report = match crate::rules::analyze_with_deadline(bundle, &req, Some(deadline)) {
+    let report = match crate::rules::analyze_with_basis(bundle, &req, basis, Some(deadline)) {
         Ok(r) => r,
         Err(e) => return analysis_failure_result(&e, budget, start.elapsed()),
     };
@@ -333,6 +376,7 @@ pub(crate) fn run_microcheck_with_budget(
     let elapsed = elapsed_duration.as_millis() as u64;
     if elapsed_duration >= budget {
         return MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Degraded,
             rule_ids: vec![],
@@ -376,6 +420,7 @@ pub(crate) fn run_microcheck_with_budget(
 
     if !block_rules.is_empty() {
         MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Intercept,
             rule_ids: block_rules,
@@ -386,6 +431,7 @@ pub(crate) fn run_microcheck_with_budget(
         }
     } else {
         MicroCheckResult {
+            auto_compiled: false,
             hook_event_name: "PostToolUse".into(),
             verdict: MicroCheckVerdict::Pass,
             rule_ids: vec![],
@@ -408,6 +454,7 @@ fn analysis_failure_result(
 ) -> MicroCheckResult {
     let timed_out = crate::rules::is_deadline_exceeded(error);
     MicroCheckResult {
+        auto_compiled: false,
         hook_event_name: "PostToolUse".into(),
         verdict: MicroCheckVerdict::Degraded,
         rule_ids: vec![],
@@ -484,7 +531,12 @@ mod tests {
             repo_root: None,
             budget_ms: None,
         };
-        let result = run_microcheck_with_budget(&bundle, &req, Duration::ZERO);
+        let result = run_microcheck_with_basis_and_budget(
+            &bundle,
+            &req,
+            &ScopeBasis::from_repository_root(&repository_root(&req)),
+            Duration::ZERO,
+        );
         assert_eq!(result.verdict, MicroCheckVerdict::Degraded);
         assert_eq!(result.degraded_reason, Some(DegradedReason::Timeout));
     }

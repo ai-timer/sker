@@ -26,6 +26,33 @@ pub enum CompileError {
     FixtureFailure { rule_id: String, fixture_id: String },
     #[error("bundle serialization failed: {detail}")]
     BundleSerialization { detail: String },
+    #[error(
+        "legacy or headerless bundle.rkyv detected; run `sker compile` to rebuild with v0.3 header"
+    )]
+    LegacyBundleHeader,
+    #[error(
+        "incompatible bundle header version (found format={found_format}, schema={found_schema}; expected format={expected_format}, schema={expected_schema}); run `sker compile` to rebuild"
+    )]
+    IncompatibleBundleVersion {
+        found_format: u16,
+        found_schema: u16,
+        expected_format: u16,
+        expected_schema: u16,
+    },
+    #[error("auto-compile is disabled (--no-auto-compile): {reason}; run `sker compile`")]
+    AutoCompileDisabled { reason: String },
+    #[error(
+        "sker CLI version {current} is older than required {required} (declared in {declared_in}); please upgrade sker"
+    )]
+    VersionMismatch {
+        required: String,
+        current: String,
+        declared_in: String,
+    },
+    #[error("offline remote playbook hydration failed for {source_id}: {detail}")]
+    OfflineHydration { source_id: String, detail: String },
+    #[error("read-only workspace at {path}: {detail}")]
+    ReadOnlyWorkspace { path: String, detail: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

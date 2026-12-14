@@ -6,28 +6,33 @@ use sker_schema::{
 };
 use std::time::Instant;
 
+use crate::scope::{ResolvedPath, ScopeBasis};
+
 pub(crate) fn extract(
     bundle: &RuleBundle,
     request: &AnalysisRequest,
+    basis: &ScopeBasis,
     deadline: Option<Instant>,
 ) -> Result<Vec<CheckFinding>, AnalysisError> {
     let mut out = Vec::new();
     for file in &request.diff {
         crate::rules::check_deadline(deadline, &file.path)?;
         let ext = file.path.rsplit('.').next().unwrap_or("");
-        let src = String::from_utf8_lossy(&file.new_blob);
+        let path = basis.resolve(&file.path);
         if crate::rules::is_dockerfile(&file.path) {
-            scan_dockerfile(&src, file, bundle, &mut out, deadline)?;
+            scan_dockerfile(file, bundle, basis, &path, &mut out, deadline)?;
         } else {
             match ext {
-                "go" => scan(Go, &src, file, bundle, &mut out, deadline)?,
-                "py" => scan(Python, &src, file, bundle, &mut out, deadline)?,
-                "ts" | "tsx" | "js" | "jsx" => scan(Tsx, &src, file, bundle, &mut out, deadline)?,
-                "yaml" | "yml" => scan(Yaml, &src, file, bundle, &mut out, deadline)?,
-                "rs" => scan(Rust, &src, file, bundle, &mut out, deadline)?,
-                "tf" | "hcl" => scan(Hcl, &src, file, bundle, &mut out, deadline)?,
-                "java" => scan(Java, &src, file, bundle, &mut out, deadline)?,
-                "sql" => scan_sql(&src, file, bundle, &mut out, deadline)?,
+                "go" => scan(Go, file, bundle, basis, &path, &mut out, deadline)?,
+                "py" => scan(Python, file, bundle, basis, &path, &mut out, deadline)?,
+                "ts" | "tsx" | "js" | "jsx" => {
+                    scan(Tsx, file, bundle, basis, &path, &mut out, deadline)?
+                }
+                "yaml" | "yml" => scan(Yaml, file, bundle, basis, &path, &mut out, deadline)?,
+                "rs" => scan(Rust, file, bundle, basis, &path, &mut out, deadline)?,
+                "tf" | "hcl" => scan(Hcl, file, bundle, basis, &path, &mut out, deadline)?,
+                "java" => scan(Java, file, bundle, basis, &path, &mut out, deadline)?,
+                "sql" => scan_sql(file, bundle, basis, &path, &mut out, deadline)?,
                 _ => (),
             }
         }
@@ -38,45 +43,32 @@ pub(crate) fn extract(
 
 fn scan<L>(
     lang: L,
-    src: &str,
     file: &sker_schema::DiffEntry,
     bundle: &RuleBundle,
+    basis: &ScopeBasis,
+    path: &ResolvedPath,
     out: &mut Vec<CheckFinding>,
     deadline: Option<Instant>,
 ) -> Result<(), AnalysisError>
 where
     L: Language + LanguageExt + Clone,
 {
-    let root = lang.ast_grep(src);
+    let src = String::from_utf8_lossy(&file.new_blob);
+    let root = lang.ast_grep(&src);
     for rule in &bundle.rules {
         crate::rules::check_deadline(deadline, &rule.rule_id)?;
         if rule.track != RuleTrack::Semantic
-            || !crate::rules::path_matches(
-                &rule.scope.include_paths,
-                &rule.scope.exclude_paths,
-                &file.path,
-            )
-            || rule
-                .exemptions
-                .iter()
-                .any(|e| e.paths.iter().any(|p| crate::rules::glob(p, &file.path)))
+            || !path.scope_matches(&rule.scope)
+            || path.is_exempt(&rule.exemptions)
         {
             continue;
         }
-        let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref()?;
-            if det.contains('\n')
-                || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
-            {
-                Some(det)
-            } else {
-                None
-            }
-        });
+        crate::rules::check_deadline(deadline, &rule.rule_id)?;
+        let det_yaml = crate::rules::detector_yaml(rule, basis)?;
         if let Some(yaml) = det_yaml {
             crate::rules::check_deadline(deadline, &rule.rule_id)?;
             if let Ok(configs) =
-                ast_grep_config::from_yaml_string::<SupportLang>(yaml, &Default::default())
+                ast_grep_config::from_yaml_string::<SupportLang>(&yaml, &Default::default())
             {
                 for config in configs {
                     crate::rules::check_deadline(deadline, &rule.rule_id)?;
@@ -169,24 +161,19 @@ where
 }
 
 fn scan_sql(
-    src: &str,
     file: &sker_schema::DiffEntry,
     bundle: &RuleBundle,
+    basis: &ScopeBasis,
+    path: &ResolvedPath,
     out: &mut Vec<CheckFinding>,
     deadline: Option<Instant>,
 ) -> Result<(), AnalysisError> {
+    let src = String::from_utf8_lossy(&file.new_blob);
     for rule in &bundle.rules {
         crate::rules::check_deadline(deadline, &rule.rule_id)?;
         if rule.track != RuleTrack::Semantic
-            || !crate::rules::path_matches(
-                &rule.scope.include_paths,
-                &rule.scope.exclude_paths,
-                &file.path,
-            )
-            || rule
-                .exemptions
-                .iter()
-                .any(|e| e.paths.iter().any(|p| crate::rules::glob(p, &file.path)))
+            || !path.scope_matches(&rule.scope)
+            || path.is_exempt(&rule.exemptions)
         {
             continue;
         }
@@ -196,19 +183,15 @@ fn scan_sql(
             .map(|s| s.pattern.as_str())
             .find(|p| !p.is_empty())
             .unwrap_or("");
-        let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref()?;
-            if det.contains('\n')
-                || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
-            {
-                Some(det)
-            } else {
-                None
-            }
-        });
         crate::rules::check_deadline(deadline, &rule.rule_id)?;
-        let violations =
-            crate::lang::sql::check_sql_rules_with_deadline(src, pattern, det_yaml, deadline)?;
+        let det_yaml = crate::rules::detector_yaml(rule, basis)?;
+        crate::rules::check_deadline(deadline, &rule.rule_id)?;
+        let violations = crate::lang::sql::check_sql_rules_with_deadline(
+            &src,
+            pattern,
+            det_yaml.as_deref(),
+            deadline,
+        )?;
         for v in violations {
             crate::rules::check_deadline(deadline, &rule.rule_id)?;
             if file.added_lines.contains(&v.start_line)
@@ -238,24 +221,19 @@ fn scan_sql(
 }
 
 fn scan_dockerfile(
-    src: &str,
     file: &sker_schema::DiffEntry,
     bundle: &RuleBundle,
+    basis: &ScopeBasis,
+    path: &ResolvedPath,
     out: &mut Vec<CheckFinding>,
     deadline: Option<Instant>,
 ) -> Result<(), AnalysisError> {
+    let src = String::from_utf8_lossy(&file.new_blob);
     for rule in &bundle.rules {
         crate::rules::check_deadline(deadline, &rule.rule_id)?;
         if rule.track != RuleTrack::Semantic
-            || !crate::rules::path_matches(
-                &rule.scope.include_paths,
-                &rule.scope.exclude_paths,
-                &file.path,
-            )
-            || rule
-                .exemptions
-                .iter()
-                .any(|e| e.paths.iter().any(|p| crate::rules::glob(p, &file.path)))
+            || !path.scope_matches(&rule.scope)
+            || path.is_exempt(&rule.exemptions)
         {
             continue;
         }
@@ -265,18 +243,11 @@ fn scan_dockerfile(
             .map(|s| s.pattern.as_str())
             .find(|p| !p.is_empty())
             .unwrap_or("");
-        let det_yaml = rule.detector_content.as_deref().or_else(|| {
-            let det = rule.detector.as_deref()?;
-            if det.contains('\n')
-                || (det.contains(':') && !det.ends_with(".yaml") && !det.ends_with(".yml"))
-            {
-                Some(det)
-            } else {
-                None
-            }
-        });
         crate::rules::check_deadline(deadline, &rule.rule_id)?;
-        let violations = crate::lang::dockerfile::check_dockerfile_rules(src, pattern, det_yaml);
+        let det_yaml = crate::rules::detector_yaml(rule, basis)?;
+        crate::rules::check_deadline(deadline, &rule.rule_id)?;
+        let violations =
+            crate::lang::dockerfile::check_dockerfile_rules(&src, pattern, det_yaml.as_deref());
         crate::rules::check_deadline(deadline, &rule.rule_id)?;
         for v in violations {
             crate::rules::check_deadline(deadline, &rule.rule_id)?;

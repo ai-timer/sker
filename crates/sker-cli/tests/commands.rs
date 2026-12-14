@@ -18,6 +18,34 @@ fn root() -> std::path::PathBuf {
     fs::create_dir_all(&p).unwrap();
     p
 }
+
+/// Scope discovery walks upward to the nearest `.sker.yaml`, so any fixture that
+/// compiles or checks needs one.
+fn write_config(repo: &std::path::Path) {
+    fs::write(
+        repo.join(".sker.yaml"),
+        "schema_version: sker.config/v1\nlanguages: []\nagents: []\nrules: []\n",
+    )
+    .unwrap();
+}
+
+/// Copies the sample rule together with the detector it declares; compile fails
+/// closed when a declared detector cannot be resolved.
+fn copy_sample_rule(repo: &std::path::Path) {
+    fs::create_dir_all(repo.join(".sker/rules")).unwrap();
+    fs::create_dir_all(repo.join(".sker/detectors")).unwrap();
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    fs::copy(
+        manifest.join("../../examples/sample-playbook/rules/go-no-logging.yaml"),
+        repo.join(".sker/rules/go-no-logging.yaml"),
+    )
+    .unwrap();
+    fs::copy(
+        manifest.join("../../examples/sample-playbook/detectors/go-no-logging.yaml"),
+        repo.join(".sker/detectors/go-no-logging.yaml"),
+    )
+    .unwrap();
+}
 #[test]
 fn clap_exposes_expected_command_tree() {
     // 1. Verify clap command graph invariants and absence of conflicts
@@ -176,9 +204,15 @@ fn init_and_doctor_support_antigravity_host() {
 
     // Create a minimal bundle so doctor bundle check passes
     fs::create_dir_all(p.join(".sker/rules")).unwrap();
+    fs::create_dir_all(p.join(".sker/detectors")).unwrap();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/sample-playbook/rules/go-no-logging.yaml");
     fs::copy(source, p.join(".sker/rules/go-no-logging.yaml")).unwrap();
+    // The rule references `detectors/go-no-logging.yaml`; compile must embed it
+    // so the published bundle stays self-contained.
+    let detector = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/sample-playbook/detectors/go-no-logging.yaml");
+    fs::copy(detector, p.join(".sker/detectors/go-no-logging.yaml")).unwrap();
     let compile = Command::new(env!("CARGO_BIN_EXE_sker"))
         .args(["compile", "--repo"])
         .arg(&p)
@@ -516,7 +550,13 @@ fn init_without_agent_flag_keeps_minimal_set_even_with_populated_home() {
     sker_entries.sort();
     assert_eq!(
         sker_entries,
-        ["bundle.json", "bundle.rkyv", "bundle.sha256", "rules"],
+        [
+            "bundle.fingerprint",
+            "bundle.json",
+            "bundle.rkyv",
+            "bundle.sha256",
+            "rules"
+        ],
         "unexpected .sker artifacts: {sker_entries:?}"
     );
     assert!(p.join(".sker/rules").is_dir());
@@ -578,11 +618,18 @@ fn init_without_agent_flag_keeps_minimal_set_even_with_populated_home() {
 #[test]
 fn ci_check_writes_both_reports_and_returns_incomplete_exit_code() {
     let repo = root();
+    write_config(&repo);
     fs::create_dir_all(repo.join(".sker/rules")).unwrap();
+    fs::create_dir_all(repo.join(".sker/detectors")).unwrap();
     fs::create_dir_all(repo.join("services/payments")).unwrap();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/sample-playbook/rules/go-no-logging.yaml");
     fs::copy(source, repo.join(".sker/rules/go-no-logging.yaml")).unwrap();
+    // The rule references `detectors/go-no-logging.yaml`; compile must embed it
+    // so the published bundle stays self-contained.
+    let detector = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/sample-playbook/detectors/go-no-logging.yaml");
+    fs::copy(detector, repo.join(".sker/detectors/go-no-logging.yaml")).unwrap();
     // Only rule-scoped unsupported files may trigger incomplete; give `.bin`
     // an active deterministic rule scope.
     fs::write(repo.join(".sker/rules/bin-scope.yaml"), BIN_SCOPE_RULE).unwrap();
@@ -666,11 +713,18 @@ fn ci_check_writes_both_reports_and_returns_incomplete_exit_code() {
 #[test]
 fn baseline_anchors_survive_line_shifts_when_header_lines_added() {
     let repo = root();
+    write_config(&repo);
     fs::create_dir_all(repo.join(".sker/rules")).unwrap();
+    fs::create_dir_all(repo.join(".sker/detectors")).unwrap();
     fs::create_dir_all(repo.join("services/payments")).unwrap();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/sample-playbook/rules/go-no-logging.yaml");
     fs::copy(source, repo.join(".sker/rules/go-no-logging.yaml")).unwrap();
+    // The rule references `detectors/go-no-logging.yaml`; compile must embed it
+    // so the published bundle stays self-contained.
+    let detector = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/sample-playbook/detectors/go-no-logging.yaml");
+    fs::copy(detector, repo.join(".sker/detectors/go-no-logging.yaml")).unwrap();
     let file = repo.join("services/payments/main.go");
     fs::write(
         &file,
@@ -804,11 +858,18 @@ fn baseline_anchors_survive_line_shifts_when_header_lines_added() {
 #[test]
 fn baseline_prune_removes_resolved_violations() {
     let repo = root();
+    write_config(&repo);
     fs::create_dir_all(repo.join(".sker/rules")).unwrap();
+    fs::create_dir_all(repo.join(".sker/detectors")).unwrap();
     fs::create_dir_all(repo.join("services/payments")).unwrap();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/sample-playbook/rules/go-no-logging.yaml");
     fs::copy(source, repo.join(".sker/rules/go-no-logging.yaml")).unwrap();
+    // The rule references `detectors/go-no-logging.yaml`; compile must embed it
+    // so the published bundle stays self-contained.
+    let detector = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/sample-playbook/detectors/go-no-logging.yaml");
+    fs::copy(detector, repo.join(".sker/detectors/go-no-logging.yaml")).unwrap();
     let file = repo.join("services/payments/main.go");
     fs::write(
         &file,
@@ -886,10 +947,8 @@ fn baseline_prune_removes_resolved_violations() {
 #[test]
 fn attest_default_args_does_not_crash_on_parsing() {
     let repo = root();
-    fs::create_dir_all(repo.join(".sker/rules")).unwrap();
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/sample-playbook/rules/go-no-logging.yaml");
-    fs::copy(source, repo.join(".sker/rules/go-no-logging.yaml")).unwrap();
+    write_config(&repo);
+    copy_sample_rule(&repo);
     let git = |args: &[&str]| {
         let out = Command::new("git")
             .args(args)
@@ -944,10 +1003,8 @@ fn attest_default_args_does_not_crash_on_parsing() {
 #[test]
 fn verify_credential_accepts_valid_and_rejects_tampered_or_escalated() {
     let repo = root();
-    fs::create_dir_all(repo.join(".sker/rules")).unwrap();
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/sample-playbook/rules/go-no-logging.yaml");
-    fs::copy(source, repo.join(".sker/rules/go-no-logging.yaml")).unwrap();
+    write_config(&repo);
+    copy_sample_rule(&repo);
     let git = |args: &[&str]| {
         let out = Command::new("git")
             .args(args)
@@ -1055,4 +1112,199 @@ fn verify_credential_accepts_valid_and_rejects_tampered_or_escalated() {
 
     let _ = fs::remove_dir_all(repo);
     let _ = fs::remove_dir_all(out_dir);
+}
+
+#[test]
+fn compile_check_reports_zero_when_fresh_one_on_drift_and_two_on_invalid_workspace() {
+    let p = root();
+    let empty = root();
+    let missing_ws = Command::new(env!("CARGO_BIN_EXE_sker"))
+        .args(["compile", "--check", "--repo"])
+        .arg(&empty)
+        .output()
+        .unwrap();
+    assert_eq!(missing_ws.status.code(), Some(2));
+    let _ = fs::remove_dir_all(empty);
+
+    fs::create_dir_all(p.join(".sker/rules")).unwrap();
+    fs::create_dir_all(p.join(".sker/detectors")).unwrap();
+    fs::write(
+        p.join(".sker.yaml"),
+        "version: 1\nrules:\n  - .sker/rules/no-eval.yaml\n",
+    )
+    .unwrap();
+    fs::write(
+        p.join(".sker/detectors/no-eval.yaml"),
+        "id: no-eval-det\nlanguage: typescript\nrule:\n  pattern: eval($$$)\n",
+    )
+    .unwrap();
+    fs::create_dir_all(p.join(".sker/fixtures")).unwrap();
+    fs::write(p.join(".sker/fixtures/pos.ts"), "eval('x');\n").unwrap();
+    fs::write(p.join(".sker/fixtures/neg.ts"), "JSON.parse('x');\n").unwrap();
+    fs::write(
+        p.join(".sker/rules/no-eval.yaml"),
+        "schema_version: sker.entry/v1\nrule_id: ts.no-eval\nversion: 1.0.0\ntitle: Forbid eval\ndomain: security\ndescription: Do not call eval.\nrationale: eval executes arbitrary code.\nseverity: BLOCK\ntrack: deterministic\nscope:\n  include_paths: [\"**/*.ts\"]\ndetector: detectors/no-eval.yaml\nsignals:\n  - signal_id: no-eval\n    languages: [typescript]\n    description: Forbid eval calls\n    pattern: \"eval($$$)\"\nexemptions: []\noverrides: []\nfixtures:\n  - fixture_id: pos\n    polarity: positive\n    path: .sker/fixtures/pos.ts\n    expected: trigger\n  - fixture_id: neg\n    polarity: negative\n    path: .sker/fixtures/neg.ts\n    expected: no_trigger\ncompliant_alternatives: [\"JSON.parse(input)\"]\nlifecycle:\n  kind: ordinary\n  cooldown_hours: 24\nconsult:\n  synonyms: [eval]\n  keywords: [security]\n",
+    )
+    .unwrap();
+
+    // Missing bundle => drift (exit 1)
+    let before = Command::new(env!("CARGO_BIN_EXE_sker"))
+        .args(["compile", "--check", "--repo"])
+        .arg(&p)
+        .output()
+        .unwrap();
+    assert_eq!(before.status.code(), Some(1));
+
+    // Compile => fresh (exit 0)
+    let compile = Command::new(env!("CARGO_BIN_EXE_sker"))
+        .args(["compile", "--repo"])
+        .arg(&p)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let fresh = Command::new(env!("CARGO_BIN_EXE_sker"))
+        .args(["compile", "--check", "--repo"])
+        .arg(&p)
+        .output()
+        .unwrap();
+    assert_eq!(
+        fresh.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&fresh.stderr)
+    );
+
+    // Mutate AGENTS.md => projection drift (exit 1) without modifying files
+    fs::write(p.join("AGENTS.md"), "# stale\n").unwrap();
+    let drifted = Command::new(env!("CARGO_BIN_EXE_sker"))
+        .args(["compile", "--check", "--repo"])
+        .arg(&p)
+        .output()
+        .unwrap();
+    assert_eq!(drifted.status.code(), Some(1));
+    assert_eq!(
+        fs::read_to_string(p.join("AGENTS.md")).unwrap(),
+        "# stale\n"
+    );
+
+    let _ = fs::remove_dir_all(p);
+}
+
+#[test]
+fn no_auto_compile_and_min_version_guard_exit_two() {
+    let p = root();
+    fs::create_dir_all(p.join(".sker/rules")).unwrap();
+    fs::write(p.join(".sker.yaml"), "version: 1\n").unwrap();
+
+    let blocked_consult = Command::new(env!("CARGO_BIN_EXE_sker"))
+        .args(["consult", "--repo"])
+        .arg(&p)
+        .args(["--no-auto-compile", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(blocked_consult.status.code(), Some(2));
+
+    // Auto-compile succeeds without --no-auto-compile
+    let ok_consult = Command::new(env!("CARGO_BIN_EXE_sker"))
+        .args(["consult", "--repo"])
+        .arg(&p)
+        .args(["check", "src/app.rs"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        ok_consult.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&ok_consult.stderr)
+    );
+
+    // .sker-version higher than current CLI version must fail-closed with exit 2
+    fs::write(p.join(".sker-version"), "99.0.0\n").unwrap();
+    let version_err = Command::new(env!("CARGO_BIN_EXE_sker"))
+        .args(["search", "--repo"])
+        .arg(&p)
+        .arg("check")
+        .output()
+        .unwrap();
+    assert_eq!(version_err.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(p);
+}
+
+#[test]
+fn monorepo_subpackage_check_discovers_ancestor_rules_without_repo_flag() {
+    let p = root();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&p)
+            .status()
+            .unwrap()
+            .success()
+    );
+    Command::new("git")
+        .args(["config", "user.email", "test@example.com"])
+        .current_dir(&p)
+        .status()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.name", "Test"])
+        .current_dir(&p)
+        .status()
+        .unwrap();
+
+    fs::create_dir_all(p.join(".sker/rules")).unwrap();
+    fs::create_dir_all(p.join(".sker/detectors")).unwrap();
+    fs::write(
+        p.join(".sker.yaml"),
+        "version: 1\nrules:\n  - .sker/rules/no-eval.yaml\n",
+    )
+    .unwrap();
+    fs::write(
+        p.join(".sker/detectors/no-eval.yaml"),
+        "id: no-eval-det\nlanguage: typescript\nrule:\n  pattern: eval($$$)\n",
+    )
+    .unwrap();
+    fs::create_dir_all(p.join(".sker/fixtures")).unwrap();
+    fs::write(p.join(".sker/fixtures/pos.ts"), "eval('x');\n").unwrap();
+    fs::write(p.join(".sker/fixtures/neg.ts"), "JSON.parse('x');\n").unwrap();
+    fs::write(
+        p.join(".sker/rules/no-eval.yaml"),
+        "schema_version: sker.entry/v1\nrule_id: ts.no-eval\nversion: 1.0.0\ntitle: Forbid eval\ndomain: security\ndescription: Do not call eval.\nrationale: eval executes arbitrary code.\nseverity: BLOCK\ntrack: deterministic\nscope:\n  include_paths: [\"apps/web/**\"]\ndetector: detectors/no-eval.yaml\nsignals:\n  - signal_id: no-eval\n    languages: [typescript]\n    description: Forbid eval calls\n    pattern: \"eval($$$)\"\nexemptions: []\noverrides: []\nfixtures:\n  - fixture_id: pos\n    polarity: positive\n    path: .sker/fixtures/pos.ts\n    expected: trigger\n  - fixture_id: neg\n    polarity: negative\n    path: .sker/fixtures/neg.ts\n    expected: no_trigger\ncompliant_alternatives: [\"JSON.parse(input)\"]\nlifecycle:\n  kind: ordinary\n  cooldown_hours: 24\nconsult:\n  synonyms: [eval]\n  keywords: [security]\n",
+    )
+    .unwrap();
+
+    let sub = p.join("apps/web");
+    fs::create_dir_all(&sub).unwrap();
+    Command::new("git")
+        .args(["add", "."])
+        .current_dir(&p)
+        .status()
+        .unwrap();
+    Command::new("git")
+        .args(["commit", "-q", "-m", "init"])
+        .current_dir(&p)
+        .status()
+        .unwrap();
+    fs::write(sub.join("index.ts"), "eval('x');\n").unwrap();
+
+    // Run `sker check` from inside `apps/web` without `--repo`
+    let check = Command::new(env!("CARGO_BIN_EXE_sker"))
+        .arg("check")
+        .current_dir(&sub)
+        .output()
+        .unwrap();
+    assert_eq!(
+        check.status.code(),
+        Some(1),
+        "expected block exit 1 from monorepo subdirectory: stdout={} stderr={}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    let _ = fs::remove_dir_all(p);
 }

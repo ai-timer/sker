@@ -19,8 +19,10 @@ use sker_schema::{
 };
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
+
+use crate::freshness::BundleFreshnessGuard;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ConsultArgs {
@@ -64,20 +66,22 @@ pub struct ProposeArgs {
 
 /// Immutable bundle plus a request-local retriever; no session state or vector model is retained.
 pub struct SkerServer {
-    bundle: Arc<RuleBundle>,
+    bundle: RwLock<Arc<RuleBundle>>,
     proposals: PathBuf,
     proposal_lock: Mutex<()>,
     capture_engine: Option<Arc<dyn CaptureEngine>>,
+    freshness: Option<Arc<BundleFreshnessGuard>>,
     tool_router: ToolRouter<Self>,
 }
 
 impl SkerServer {
     pub fn new(bundle: RuleBundle, proposals: impl Into<PathBuf>) -> Self {
         Self {
-            bundle: Arc::new(bundle),
+            bundle: RwLock::new(Arc::new(bundle)),
             proposals: proposals.into(),
             proposal_lock: Mutex::new(()),
             capture_engine: None,
+            freshness: None,
             tool_router: Self::tool_router(),
         }
     }
@@ -87,20 +91,51 @@ impl SkerServer {
         self
     }
 
-    pub fn bundle_sha256(&self) -> &str {
-        &self.bundle.bundle_sha256
+    /// Injects the Auto-Compile / `min_version` guard owned by the CLI.
+    pub fn with_freshness(mut self, guard: Arc<BundleFreshnessGuard>) -> Self {
+        self.freshness = Some(guard);
+        self
     }
 
-    fn check_bundle(&self, requested: Option<HashDigest>) -> Result<(), ErrorData> {
+    pub fn bundle_sha256(&self) -> String {
+        self.current_bundle().bundle_sha256.clone()
+    }
+
+    fn current_bundle(&self) -> Arc<RuleBundle> {
+        self.bundle
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Brings the bundle up to date when a guard is injected, reloads it after a
+    /// rebuild, and validates the caller-supplied bundle digest.
+    fn active_bundle(&self, requested: Option<HashDigest>) -> Result<Arc<RuleBundle>, ErrorData> {
+        if let Some(guard) = &self.freshness {
+            let outcome = guard
+                .ensure_fresh()
+                .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+            if outcome.auto_compiled {
+                let rebuilt = guard
+                    .load_bundle()
+                    .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+                let mut slot = self
+                    .bundle
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *slot = Arc::new(rebuilt);
+            }
+        }
+        let bundle = self.current_bundle();
         if let Some(actual) = requested
-            && actual.as_str() != self.bundle.bundle_sha256
+            && actual.as_str() != bundle.bundle_sha256
         {
             return Err(ErrorData::invalid_params(
                 "bundle_sha256 does not match active bundle",
                 None,
             ));
         }
-        Ok(())
+        Ok(bundle)
     }
 
     fn output(value: Value) -> Json<Value> {
@@ -134,10 +169,10 @@ impl SkerServer {
 impl SkerServer {
     #[tool(name = "sker_consult", description = "Return only locally relevant rules for intent and target paths; low relevance is an explicit no_match. v0.2: optional hybrid recall; lexical hits are never dropped when hybrid is enabled.", input_schema = crate::tools::contract_schema("sker_consult", "inputSchema"), output_schema = crate::tools::contract_schema("sker_consult", "outputSchema"), annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
     fn consult(&self, Parameters(args): Parameters<ConsultArgs>) -> Result<Json<Value>, ErrorData> {
-        self.check_bundle(args.bundle_sha256)?;
+        let bundle = self.active_bundle(args.bundle_sha256)?;
         let result = TantivyRetriever::default()
             .consult(
-                &self.bundle,
+                &bundle,
                 &ConsultQuery {
                     intent: args.intent,
                     paths: args.paths,
@@ -156,10 +191,10 @@ impl SkerServer {
 
     #[tool(name = "sker_search", description = "Search rule metadata locally and return locatable results; an empty result is distinct from a tool error.", input_schema = crate::tools::contract_schema("sker_search", "inputSchema"), output_schema = crate::tools::contract_schema("sker_search", "outputSchema"), annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
     fn search(&self, Parameters(args): Parameters<SearchArgs>) -> Result<Json<Value>, ErrorData> {
-        self.check_bundle(args.bundle_sha256)?;
+        let bundle = self.active_bundle(args.bundle_sha256)?;
         let results = TantivyRetriever::default()
             .ranked_search(
-                &self.bundle,
+                &bundle,
                 &args.query,
                 &args.paths.unwrap_or_default(),
                 &args.domain.into_iter().collect::<Vec<_>>(),
@@ -168,7 +203,7 @@ impl SkerServer {
             .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(Self::output(json!({
             "status": if results.is_empty() { "no_match" } else { "matched" },
-            "bundle_sha256": self.bundle.bundle_sha256,
+            "bundle_sha256": bundle.bundle_sha256,
             "results": results,
             "retrieval_mode": "lexical",
         })))
@@ -185,8 +220,9 @@ impl SkerServer {
                 None,
             ));
         };
+        let bundle = self.active_bundle(None)?;
         let report = engine
-            .capture_preview(&self.bundle, &input)
+            .capture_preview(&bundle, &input)
             .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(Self::output(serde_json::to_value(report).map_err(|e| {
             ErrorData::internal_error(e.to_string(), None)
@@ -208,6 +244,7 @@ impl SkerServer {
             .proposal_lock
             .lock()
             .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let bundle = self.active_bundle(None)?;
         let repo_root = self
             .proposals
             .parent()
@@ -215,7 +252,7 @@ impl SkerServer {
             .and_then(|p| p.parent())
             .unwrap_or(self.proposals.as_path());
         let report = engine
-            .capture(&self.bundle, &input, repo_root)
+            .capture(&bundle, &input, repo_root)
             .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(Self::output(serde_json::to_value(report).map_err(|e| {
             ErrorData::internal_error(e.to_string(), None)
@@ -224,12 +261,7 @@ impl SkerServer {
 
     #[tool(name = "sker_attest", description = "Locally finalize a credential before commit/PR submission. CI never issues or repairs this credential. Local-only: requires the local workspace diff; not exposed over HTTP.", input_schema = crate::tools::contract_schema("sker_attest", "inputSchema"), output_schema = crate::tools::contract_schema("sker_attest", "outputSchema"), annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
     fn attest(&self, Parameters(args): Parameters<AttestArgs>) -> Result<Json<Value>, ErrorData> {
-        if args.bundle_sha256.as_str() != self.bundle.bundle_sha256 {
-            return Err(ErrorData::invalid_params(
-                "bundle_sha256 does not match active bundle",
-                None,
-            ));
-        }
+        self.active_bundle(Some(args.bundle_sha256.clone()))?;
         let credential = crate::attest::issue(
             args.bundle_sha256,
             args.diff_tree_hash,
@@ -269,10 +301,11 @@ impl SkerServer {
                 None,
             ));
         }
+        let bundle = self.active_bundle(None)?;
         if args
             .based_on_bundle_sha256
             .as_ref()
-            .is_some_and(|value| value.as_str() != self.bundle.bundle_sha256)
+            .is_some_and(|value| value.as_str() != bundle.bundle_sha256)
         {
             return Err(ErrorData::invalid_params(
                 "based_on_bundle_sha256 does not match active bundle",
@@ -282,13 +315,13 @@ impl SkerServer {
         let proposal_id = blake3::hash(
             format!(
                 "{}:{}:{}",
-                args.entry.rule_id, args.rationale, self.bundle.bundle_sha256
+                args.entry.rule_id, args.rationale, bundle.bundle_sha256
             )
             .as_bytes(),
         )
         .to_hex()
         .to_string();
-        let based_on_bundle_sha256 = HashDigest::new(self.bundle.bundle_sha256.clone())
+        let based_on_bundle_sha256 = HashDigest::new(bundle.bundle_sha256.clone())
             .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
         let proposal = sker_schema::Proposal {
             proposal_id: proposal_id.clone(),
@@ -364,7 +397,7 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("sker-mcp-proposals-{}-{nonce}", std::process::id()));
         let server = SkerServer::new(bundle, &directory);
-        let entry = server.bundle.rules[0].clone();
+        let entry = server.current_bundle().rules[0].clone();
         let output = server
             .propose(Parameters(ProposeArgs {
                 entry,
@@ -380,7 +413,7 @@ mod tests {
         let proposal: Value =
             serde_json::from_slice(&std::fs::read(proposal_path).unwrap()).unwrap();
         assert_eq!(proposal["state"], "pending");
-        assert_eq!(server.bundle.bundle_sha256, original_hash);
+        assert_eq!(server.bundle_sha256(), original_hash);
         let _ = std::fs::remove_dir_all(directory);
     }
 }
