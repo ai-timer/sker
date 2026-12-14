@@ -1,0 +1,357 @@
+# Standalone ecosystem publishing for npm and PyPI.
+#
+# This workflow is intentionally isolated from the cargo-dist managed
+# .github/workflows/release.yml: it runs after the Release workflow completes
+# and never blocks the GitHub Release, Homebrew, or Docker publishing.
+# A missing registry credential skips that ecosystem with an audit notice;
+# a configured credential that fails to publish fails the job.
+
+name: Publish Ecosystems
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-release:
+    name: Resolve release tag
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-22.04
+    outputs:
+      publish: ${{ steps.resolve.outputs.publish }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Resolve tag from head_branch / head_sha
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+
+          tag=""
+          if [[ "$HEAD_BRANCH" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            tag="$HEAD_BRANCH"
+          else
+            tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+              --jq ".[] | select(.target_commitish == \"$HEAD_SHA\") | .tag_name" | head -n 1)"
+          fi
+
+          if [ -z "$tag" ]; then
+            echo "::notice::No version tag resolved for $HEAD_SHA; skipping ecosystem publishing."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "version=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! gh release view "$tag" --json isDraft --jq '.isDraft' > release-state.txt 2>/dev/null; then
+            echo "::notice::No GitHub Release found for $tag; skipping ecosystem publishing."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$(cat release-state.txt)" = "true" ]; then
+            echo "::notice::GitHub Release $tag is still a draft; skipping ecosystem publishing."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+  publish-npm:
+    name: Publish npm packages
+    needs: resolve-release
+    if: needs.resolve-release.outputs.publish == 'true'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.resolve-release.outputs.tag }}
+          persist-credentials: false
+
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          gh release download "$TAG" --dir "$RUNNER_TEMP/release-assets"
+
+      - name: Verify release assets
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release-assets"
+          sha256sum -c sha256.sum
+
+      - name: Check npm credentials
+        id: auth
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::NPM_TOKEN is not configured; skipping npm publishing."
+          fi
+
+      - name: Set up Node.js
+        if: steps.auth.outputs.present == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Stage platform packages
+        if: steps.auth.outputs.present == 'true'
+        env:
+          ASSETS: ${{ runner.temp }}/release-assets
+          VERSION: ${{ needs.resolve-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - "$ASSETS" "$VERSION" <<'PY'
+          import json
+          import os
+          import sys
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          assets = Path(sys.argv[1])
+          version = sys.argv[2]
+          repo = Path.cwd()
+
+          PLATFORMS = {
+              "darwin-arm64": ("aarch64-apple-darwin", "tar.xz", "sker"),
+              "darwin-x64": ("x86_64-apple-darwin", "tar.xz", "sker"),
+              "linux-x64-musl": ("x86_64-unknown-linux-musl", "tar.xz", "sker"),
+              "linux-arm64-musl": ("aarch64-unknown-linux-musl", "tar.xz", "sker"),
+              "win32-x64": ("x86_64-pc-windows-msvc", "zip", "sker.exe"),
+          }
+
+
+          def read_binary(archive: Path, binary_name: str) -> bytes:
+              if archive.name.endswith(".zip"):
+                  with zipfile.ZipFile(archive) as zf:
+                      for info in zf.infolist():
+                          if not info.is_dir() and Path(info.filename).name == binary_name:
+                              return zf.read(info)
+              else:
+                  with tarfile.open(archive, "r:xz") as tf:
+                      for member in tf.getmembers():
+                          if member.isfile() and Path(member.name).name == binary_name:
+                              return tf.extractfile(member).read()
+              raise SystemExit(f"{binary_name} not found in {archive}")
+
+
+          def write_manifest(path: Path, manifest: dict) -> None:
+              path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
+          for key, (target, ext, binary_name) in PLATFORMS.items():
+              archive = assets / f"sker-{target}.{ext}"
+              package_dir = repo / "packaging" / "npm" / "platforms" / key
+              bin_dir = package_dir / "bin"
+              bin_dir.mkdir(parents=True, exist_ok=True)
+              binary_path = bin_dir / binary_name
+              binary_path.write_bytes(read_binary(archive, binary_name))
+              os.chmod(binary_path, 0o755)
+
+              manifest_path = package_dir / "package.json"
+              manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+              manifest["version"] = version
+              write_manifest(manifest_path, manifest)
+
+          main_manifest_path = repo / "packaging" / "npm" / "sker" / "package.json"
+          main_manifest = json.loads(main_manifest_path.read_text(encoding="utf-8"))
+          main_manifest["version"] = version
+          main_manifest["optionalDependencies"] = {
+              name: version for name in main_manifest["optionalDependencies"]
+          }
+          write_manifest(main_manifest_path, main_manifest)
+          PY
+
+      - name: Publish platform packages
+        if: steps.auth.outputs.present == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          for package_dir in packaging/npm/platforms/*/; do
+            echo "Publishing $package_dir"
+            (cd "$package_dir" && npm publish --access public --provenance)
+          done
+
+      - name: Publish main package
+        if: steps.auth.outputs.present == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd packaging/npm/sker
+          npm publish --access public --provenance
+
+  publish-pypi:
+    name: Publish PyPI wheels
+    needs: resolve-release
+    if: needs.resolve-release.outputs.publish == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.resolve-release.outputs.tag }}
+          persist-credentials: false
+
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          gh release download "$TAG" --dir "$RUNNER_TEMP/release-assets"
+
+      - name: Verify release assets
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release-assets"
+          sha256sum -c sha256.sum
+
+      - name: Check PyPI credentials
+        id: auth
+        env:
+          PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+        run: |
+          if [ -n "${PYPI_API_TOKEN:-}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::PYPI_API_TOKEN is not configured; skipping PyPI publishing."
+          fi
+
+      - name: Build wheels from release binaries
+        if: steps.auth.outputs.present == 'true'
+        env:
+          ASSETS: ${{ runner.temp }}/release-assets
+          VERSION: ${{ needs.resolve-release.outputs.version }}
+          OUT_DIR: ${{ runner.temp }}/wheels
+        run: |
+          set -euo pipefail
+          python3 - "$ASSETS" "$VERSION" "$OUT_DIR" <<'PY'
+          import base64
+          import hashlib
+          import stat
+          import sys
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          assets = Path(sys.argv[1])
+          version = sys.argv[2]
+          out_dir = Path(sys.argv[3])
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          DIST = "sker_cli"
+          PLATFORMS = {
+              "aarch64-apple-darwin": ("tar.xz", "sker", "macosx_11_0_arm64"),
+              "x86_64-apple-darwin": ("tar.xz", "sker", "macosx_10_13_x86_64"),
+              "x86_64-unknown-linux-musl": ("tar.xz", "sker", "musllinux_1_2_x86_64"),
+              "aarch64-unknown-linux-musl": ("tar.xz", "sker", "musllinux_1_2_aarch64"),
+              "x86_64-pc-windows-msvc": ("zip", "sker.exe", "win_amd64"),
+          }
+
+
+          def read_binary(archive: Path, binary_name: str) -> bytes:
+              if archive.name.endswith(".zip"):
+                  with zipfile.ZipFile(archive) as zf:
+                      for info in zf.infolist():
+                          if not info.is_dir() and Path(info.filename).name == binary_name:
+                              return zf.read(info)
+              else:
+                  with tarfile.open(archive, "r:xz") as tf:
+                      for member in tf.getmembers():
+                          if member.isfile() and Path(member.name).name == binary_name:
+                              return tf.extractfile(member).read()
+              raise SystemExit(f"{binary_name} not found in {archive}")
+
+
+          description = (Path.cwd() / "packaging" / "pypi" / "README.md").read_text(encoding="utf-8")
+          metadata = (
+              "Metadata-Version: 2.1\n"
+              "Name: sker-cli\n"
+              f"Version: {version}\n"
+              "Summary: Sker CLI: offline-first architectural rule engine and agent gate for AI coding agents\n"
+              "Home-page: https://github.com/ai-timer/sker\n"
+              "Author: ai-timer\n"
+              "License: Apache-2.0\n"
+              "Requires-Python: >=3.8\n"
+              "Description-Content-Type: text/markdown\n"
+              "\n"
+              f"{description}"
+          )
+
+
+          def add_entry(zf: zipfile.ZipFile, path: str, content: bytes, mode: int) -> str:
+              info = zipfile.ZipInfo(path, date_time=(1980, 1, 1, 0, 0, 0))
+              # S_IFREG is required: pip only restores the executable bit for regular-file entries.
+              info.external_attr = (stat.S_IFREG | mode) << 16
+              info.compress_type = zipfile.ZIP_DEFLATED
+              zf.writestr(info, content)
+              digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).rstrip(b"=").decode("ascii")
+              return f"{path},sha256={digest},{len(content)}"
+
+
+          for target, (ext, binary_name, platform_tag) in PLATFORMS.items():
+              binary = read_binary(assets / f"sker-{target}.{ext}", binary_name)
+              dist_info = f"{DIST}-{version}.dist-info"
+              data_dir = f"{DIST}-{version}.data"
+              wheel_meta = (
+                  "Wheel-Version: 1.0\n"
+                  "Generator: sker-publish-ecosystems\n"
+                  "Root-Is-Purelib: false\n"
+                  f"Tag: py3-none-{platform_tag}\n"
+              )
+              wheel_path = out_dir / f"{DIST}-{version}-py3-none-{platform_tag}.whl"
+              with zipfile.ZipFile(wheel_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                  record = [
+                      add_entry(zf, f"{data_dir}/scripts/{binary_name}", binary, 0o755),
+                      add_entry(zf, f"{dist_info}/METADATA", metadata.encode("utf-8"), 0o644),
+                      add_entry(zf, f"{dist_info}/WHEEL", wheel_meta.encode("utf-8"), 0o644),
+                  ]
+                  record.append(f"{dist_info}/RECORD,,")
+                  record_info = zipfile.ZipInfo(f"{dist_info}/RECORD", date_time=(1980, 1, 1, 0, 0, 0))
+                  record_info.external_attr = (stat.S_IFREG | 0o644) << 16
+                  record_info.compress_type = zipfile.ZIP_DEFLATED
+                  zf.writestr(record_info, ("\n".join(record) + "\n").encode("utf-8"))
+              print(f"built {wheel_path.name}")
+          PY
+
+      - name: Upload wheels to PyPI
+        if: steps.auth.outputs.present == 'true'
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+          OUT_DIR: ${{ runner.temp }}/wheels
+        run: |
+          set -euo pipefail
+          python3 -m pip install --upgrade twine
+          python3 -m twine upload --non-interactive "$OUT_DIR"/*.whl

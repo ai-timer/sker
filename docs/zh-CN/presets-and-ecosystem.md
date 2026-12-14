@@ -101,3 +101,58 @@ sker rule template import all --from https://playbooks.example.com/baseline.tar.
 sker compile --repo .
 sker doctor --repo .
 ```
+
+---
+
+## 5. 原生分发渠道
+
+以下各生态渠道分发的是同一份 `v0.3.0` 二进制。npm 与 PyPI 产物均由同版本 GitHub Release 归档打包，二进制与发布 `sha256.sum` 完全一致。
+
+### Node.js：零脚本 npm 包
+```bash
+npm install --save-dev @ai-timer/sker
+npx --no-install sker check
+```
+`@ai-timer/sker` 通过 `optionalDependencies` 解析匹配的平台子包——`darwin-arm64`、`darwin-x64`、`linux-x64-musl`、`linux-arm64-musl`、`win32-x64`——且**不含 `postinstall` 等任何安装期生命周期脚本**，`npm install --ignore-scripts` 下开箱即用。JS 入口完整透传参数、标准流与退出码；未覆盖的平台会给出清晰可读的提示，并指向 `cargo binstall` 或 Release 归档。
+
+### Python：预编译二进制 Wheel
+```bash
+pip install sker-cli
+uvx --from sker-cli sker --version
+```
+PyPI 分发包名固定为 `sker-cli`，安装后暴露 `sker` 命令；无需 Rust 工具链与 C 编译器，运行时也不下载任何内容。
+
+### pre-commit
+```yaml
+repos:
+  - repo: https://github.com/ai-timer/sker
+    rev: v0.3.0
+    hooks:
+      - id: sker-check
+      - id: sker-compile-check
+```
+
+### Rust：cargo-binstall
+```bash
+cargo binstall --git https://github.com/ai-timer/sker sker
+```
+`[package.metadata.binstall]` 精确映射 `cargo-dist` 发布归档（Unix 为 `sker-<target>.tar.xz`，Windows 为 `sker-<target>.zip`），安装时直接下载经校验的归档而非源码编译。
+
+### mise：团队统一版本锁定
+```toml
+# .mise.toml
+[tools]
+"ubi:ai-timer/sker" = "0.3.0"
+```
+```bash
+mise install
+sker --version
+```
+为全团队锁定精确 CLI 版本，并与仓库的 `min_version` / `.sker-version` 声明协同工作。
+
+### 便携 Wrapper（完全免安装）
+```bash
+sker init --wrapper
+.sker/bin/skerw check
+```
+`.sker/bin/skerw`（POSIX `sh`）与 `.sker/bin/skerw.cmd`（Windows）按 `./node_modules/.bin/sker` → `PATH` `sker` → `~/.sker/cache/bin/vX.Y.Z/` 顺序解析，缺失时下载并校验锁定版本的 SHA-256，无可用来源时默认严格阻断。详见 [Agent 深度集成](agent-integration.md)。

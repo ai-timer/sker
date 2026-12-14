@@ -1,0 +1,19 @@
+- id: sker-check
+  name: sker check
+  description: Run the Sker offline-first architectural rule gate against the current repository.
+  entry: sker check
+  language: python
+  additional_dependencies:
+    - sker-cli>=0.3.0
+  pass_filenames: false
+  always_run: true
+
+- id: sker-compile-check
+  name: sker compile --check
+  description: Read-only verification that the compiled bundle and the AGENTS.md / SKILL.md projections are in sync.
+  entry: sker compile --check
+  language: python
+  additional_dependencies:
+    - sker-cli>=0.3.0
+  pass_filenames: false
+  always_run: true

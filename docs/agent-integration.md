@@ -134,6 +134,8 @@ sker hook --event post-tool-use
 
 Read-only tools and `sker_*` tools are automatically exempt.
 
+> **Auto-Compile and the 30 ms budget**: `sker hook --event post-tool-use` refreshes the bundle **before** the watchdog starts, so lock wait and rebuild time never count against the single-file budget — the first edit after `git pull` no longer produces a false `Degraded`. `MicroCheckResult.auto_compiled` records that a rebuild happened. Use `--no-auto-compile` to forbid implicit rebuilds (missing or stale bundles then fail with exit code `2`).
+
 ---
 
 ## 5. Tamper-Evident Agent Credentials (`sker attest`)
@@ -143,3 +145,66 @@ sker attest --semantic '[{"rule_id":"cross-service-notification","state":"comply
 ```
 
 `.sker/credential.json` binds `bundle_sha256`, `diff_tree_hash`, `semantic_verdicts`, and `credential_blake3` (canonicalized via RFC 8785). Any post-attestation edit or tampering invalidates the hash and is blocked by CI.
+
+---
+
+## 6. Unified MCP/Hook Resolution Chain
+
+A bare `sker` command in `.mcp.json` or a host hook configuration fails with `ENOENT` on any teammate machine without a global install. `sker init` and `sker agent` therefore pick the entry point from the repository's ecosystem:
+
+| Repository setup | Generated entry point |
+| :--- | :--- |
+| `package.json` with `@ai-timer/sker` | `npx --no-install sker` |
+| `.sker/bin/skerw` present (`sker init --wrapper`) | `.sker/bin/skerw` |
+| Neither | `sker` (global install) |
+
+```json
+{
+  "mcpServers": {
+    "sker": { "command": "npx", "args": ["--no-install", "sker", "mcp"] }
+  }
+}
+```
+```json
+{
+  "mcpServers": {
+    "sker": { "command": ".sker/bin/skerw", "args": ["mcp"] }
+  }
+}
+```
+
+`npx --no-install` never downloads at runtime: it only resolves the already-installed package, so `--ignore-scripts` environments and offline machines keep working.
+
+### Portable Wrapper (`.sker/bin/skerw`)
+
+```bash
+sker init --wrapper      # generates .sker/bin/skerw (POSIX sh) and .sker/bin/skerw.cmd (Windows)
+.sker/bin/skerw check    # works without any global install
+```
+
+Resolution order (local fast path, no network): `./node_modules/.bin/sker` → `sker` on `PATH` → `~/.sker/cache/bin/vX.Y.Z/sker`. On a miss, the pinned official archive is downloaded over HTTPS, SHA-256-verified, atomically cached, and executed; a verification failure deletes the temporary file and refuses to run. Offline or with downloads disabled, the wrapper is **fail-closed**: one line with the install command and a non-zero exit. Set `wrapper.missing_policy: skip` in `.sker.yaml` or `SKER_WRAPPER_POLICY=skip` to warn and exit `0` instead — ignored when `CI=true`.
+
+---
+
+## 7. Shared Git Hook Integration
+
+`.git/hooks/` is never committed, so a hook installed there only works on the machine that ran `sker init`. `sker init` detects the repository's hook manager and prefers shareable configuration:
+
+| Detected | Shareable integration |
+| :--- | :--- |
+| `.husky/` | `.husky/pre-commit` calling `sker check` |
+| `lefthook.yml` | `pre-commit` command entry in `lefthook.yml` |
+| `.pre-commit-config.yaml` | `repo: https://github.com/ai-timer/sker` with hooks `sker-check` and `sker-compile-check` |
+| none of the above | `sker init --git-hooks` as an explicit local fallback |
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/ai-timer/sker
+    rev: v0.3.0
+    hooks:
+      - id: sker-check
+      - id: sker-compile-check
+```
+
+`sker-check` runs `sker check` against the repository; `sker-compile-check` runs the read-only `sker compile --check` drift gate. Both are installed through the `sker-cli` wheel, so no Rust toolchain is required.

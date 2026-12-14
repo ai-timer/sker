@@ -29,16 +29,16 @@
 
 ```bash
 mkdir -p sker-ledger && cd sker-ledger
-curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.2.1/apps/sker-ledger/docker-compose.yml
-curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.2.1/apps/sker-ledger/.env.example
+curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.3.0/apps/sker-ledger/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.3.0/apps/sker-ledger/.env.example
 
 # 1. 配置环境变量
 cp .env.example .env
 # 编辑 .env 设置高强度 LEDGER_BEARER_TOKEN
 : "${LEDGER_BEARER_TOKEN:?inject LEDGER_BEARER_TOKEN from a secret manager}"
 
-# 2. 启动 PostgreSQL 16 与 Ledger 容器（默认镜像标签 v0.2.1，
-#    可通过 SKER_LEDGER_VERSION 环境变量覆盖，如 export SKER_LEDGER_VERSION=v0.2.1）
+# 2. 启动 PostgreSQL 16 与 Ledger 容器（默认镜像标签 v0.3.0，
+#    可通过 SKER_LEDGER_VERSION 环境变量覆盖，如 export SKER_LEDGER_VERSION=v0.3.0）
 docker compose up -d
 
 # 3. 验证就绪状态
@@ -52,7 +52,7 @@ curl -i http://localhost:8080/healthz
 > docker run -d -p 8080:8080 \
 >   -e DATABASE_URL=postgres://sker:sker@host.docker.internal:5432/sker_ledger \
 >   -e LEDGER_BEARER_TOKEN=your-secret-token \
->   ghcr.io/ai-timer/sker-ledger:v0.2.1
+>   ghcr.io/ai-timer/sker-ledger:v0.3.0
 > ```
 >
 > **企业内网私有化镜像源**：仅当使用内部私有镜像仓库时，需先执行 `docker login <registry>` 完成鉴权。
@@ -109,7 +109,7 @@ export LEDGER_BEARER_TOKEN="$SKER_LEDGER_TOKEN"
 
 ```yaml
       - name: Run Sker Governance Gate
-        uses: ai-timer/sker/action@v0.2.1
+        uses: ai-timer/sker/action@v0.3.0
         with:
           sker-path: sker
           sarif-file: sker-results.sarif

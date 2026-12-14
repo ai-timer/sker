@@ -9,6 +9,31 @@
 
 ## [Unreleased]
 
+## [0.3.0] - Unreleased
+
+### Added
+- **透明按需 Auto-Compile**：`check`、`consult`、`search`、`hook`、`mcp` 会针对 `.sker.yaml` 配置链、`.sker.lock`、`.sker/rules/**` 与 `.sker/detectors/**` 计算确定性源码指纹；当产物缺失或过期时静默重建 `.sker/bundle.rkyv` 与 `.sker/bundle.sha256`。重建由 `.sker/.compile.lock` 独占文件锁串行化，先写临时文件再原子替换，且**绝不修改受 Git 跟踪的 `AGENTS.md` / `SKILL.md`**。
+- **`sker compile --check`**：只读 CI 门禁，同时校验编译产物新鲜度/完整性与 `AGENTS.md` / `SKILL.md` 投影漂移（退出码 `0` 一致、`1` 存在漂移或过期、`2` 配置非法/`min_version` 不匹配/I/O 错误）。
+- **`--no-auto-compile`**：为 `check`、`consult`、`search`、`hook`、`mcp` 关闭隐式重建；产物缺失、过期、缺失魔数头或版本不匹配时立即以退出码 `2` 失败，并提示先执行 `sker compile`。
+- **16 字节 Bundle 头**：`.sker/bundle.rkyv` 以魔数 `SKER`、`format_version`、`schema_version` 与 `payload_len` 开头；旧格式或版本不匹配的缓存自动安全重建，不再抛出晦涩的 `corrupt bundle archive`；截断或哈希不匹配的产物仍按完整性错误明确报告。
+- **`min_version` 版本防护**：支持 `.sker.yaml` 的 `min_version` 与 `.sker-version` 文件声明最低 CLI 版本；两者冲突时取更严格（更高）版本并提示冲突来源；二进制版本过低时在读取或重建缓存前以退出码 `2` 中止。
+- **Monorepo 子目录向上发现**：未传 `--repo` 时，自当前目录逐层向上查找最近的 `.sker.yaml`（到达 `.git` 目录或工作树/子模块 `.git` 文件即停止），产物落盘于该活跃目录，并从 `.git` 根向内继承祖先规则与 `extends`；子包不得静默降级祖先 `BLOCK` 级强制规则；显式 `--repo <path>` 始终优先。
+- **零脚本 npm 分发**：`@ai-timer/sker` 主包 + 五个平台子包（`darwin-arm64`、`darwin-x64`、`linux-x64-musl`、`linux-arm64-musl`、`win32-x64`）通过 `optionalDependencies` 解析，主包与子包均不含 `postinstall` 等安装期生命周期脚本；JS 入口完整透传参数、标准流与退出码。
+- **PyPI 二进制 Wheel**：PyPI 分发包名固定为 `sker-cli` 并暴露 `sker` 命令，支持 `pip install sker-cli` 与 `uvx --from sker-cli sker`，无需 Rust 工具链或 C 编译器。
+- **`.pre-commit-hooks.yaml`**：仓库根目录提供标准 Hook 清单，定义 `sker-check` 与 `sker-compile-check`。
+- **`cargo-binstall` 元数据**：`[package.metadata.binstall]` 精确映射 `cargo-dist` GitHub Release 归档（含 Windows `.zip` 覆盖），支持 `cargo binstall --git https://github.com/ai-timer/sker sker`。
+- **便携 Wrapper**：`sker init --wrapper` 生成 `.sker/bin/skerw`（POSIX `sh`）与 `.sker/bin/skerw.cmd`（Windows），按 `./node_modules/.bin/sker` → `PATH` `sker` → `~/.sker/cache/bin/vX.Y.Z/` 顺序解析，缺失时按锁定版本下载并校验 SHA-256 后缓存；默认严格阻断（输出 1 行安装命令并非零退出），非 CI 环境可选 `skip` 策略。
+- **MCP/Hook 统一解析链**：`sker init` 与 `sker agent` 生成的 `.mcp.json` 及宿主 Hook 配置自动采用 `npx --no-install sker` 或 `.sker/bin/skerw`，不再写死裸 `sker` 命令。
+- **生态感知 `sker init`**：自动探测 `package.json`、`pyproject.toml`、`Cargo.toml`、`.husky/`、`lefthook.yml` 与 `.pre-commit-config.yaml`，优先生成可提交至 Git 的共享 Hook 配置而非 `.git/hooks/` 单机目录。
+- **隔离式生态发布流水线**：`.github/workflows/publish-ecosystems.yml` 通过 `workflow_run` 在 `Release` 完成后触发，使用 `sha256sum -c sha256.sum` 校验下载归档，并以 Step 级凭据判空实现隔离发布：未配置 `NPM_TOKEN` / `PYPI_API_TOKEN` 时安全跳过并记录审计状态，凭据已配置但发布失败时报错暴露真实故障。
+
+### Changed
+- `PostToolUse` 微检在启动 30 ms 看门狗之前完成 Auto-Compile，锁等待与重建耗时不再占用单文件预算；`MicroCheckResult.auto_compiled` 标识本次是否触发了自动编译。
+- 英文与简体中文双语文档已同步覆盖 Auto-Compile、`min_version` / `.sker-version`、Monorepo 用法、npm/PyPI/`cargo-binstall`/`mise` 安装、`.sker/bin/skerw`、MCP/Hook 解析、共享 Git Hook 与故障排查。
+
+### Compatibility
+- `sker check --ci` 的调用方式、退出码、原子输出规则与 CheckReport Schema 保持不变；v0.2 命令与裁决语义完全向后兼容。
+
 ## [0.2.0] - 2026-11-30
 
 ### Added

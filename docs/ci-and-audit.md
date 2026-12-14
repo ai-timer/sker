@@ -42,8 +42,14 @@ jobs:
         with:
           fetch-depth: 0 # Required for accurate incremental diff
 
+      - name: Install Sker CLI (pin the version explicitly)
+        run: pip install sker-cli==0.3.0   # or: npm install --save-dev @ai-timer/sker@0.3.0
+
+      - name: Verify compiled bundle and projections (read-only)
+        run: sker compile --check
+
       - name: Run Sker PR Governance Action
-        uses: ai-timer/sker/action@v0.2.1
+        uses: ai-timer/sker/action@v0.3.0
         with:
           sker-path: sker
           sarif-file: sker-results.sarif
@@ -109,3 +115,37 @@ The Action posts or updates a single comment marked with `<!-- sker-compliance-m
 - **Matched Rules**: Rule ID, severity, file/line location, and alternatives;
 - **Semantic Review Card**: Highlights `code_signals` snippets for human reviewers;
 - **Idempotent Updates**: Subsequent pushes update the existing comment in place.
+
+---
+
+## 6. Pre-Merge Drift Gate (`sker compile --check`)
+
+`sker check --ci` recomputes the diff against authoritative playbooks; `sker compile --check` closes the remaining gap by verifying that the compiled bundle is fresh and that the Git-tracked projections are in sync — without writing anything.
+
+```yaml
+- name: Verify compiled bundle and projections (read-only)
+  run: sker compile --check
+```
+
+| Exit Code | Meaning | CI verdict |
+| :---: | :--- | :--- |
+| `0` | Bundle fresh and verified; `AGENTS.md` / `SKILL.md` have zero drift | Pass |
+| `1` | Bundle stale, or projection drift (offending paths printed to stderr) | Fail — run `sker compile` locally and commit the refreshed projections |
+| `2` | Invalid configuration, `min_version` mismatch, or I/O error | Fail — fix configuration or upgrade the CLI |
+
+The gate never mutates the workspace, so it is safe on pull requests from untrusted forks.
+
+---
+
+## 7. Installing Sker in CI
+
+| Ecosystem | Install step | Notes |
+| :--- | :--- | :--- |
+| Python / polyglot | `pip install sker-cli==0.3.0` | Prebuilt binary wheel; no Rust toolchain |
+| Node.js | `npm install --save-dev @ai-timer/sker@0.3.0` | Works with `--ignore-scripts`; no `postinstall` |
+| Rust | `cargo binstall --git https://github.com/ai-timer/sker sker` | Downloads a verified release archive |
+| mise | `mise install` with `.mise.toml` | Pins the exact version for the whole team |
+
+Install the CLI explicitly instead of relying on the Action's built-in fallback installer: the fallback tracks its own pinned release, while an explicit install keeps the CLI version under your control and consistent with the repository's `min_version`.
+
+For strict read-only pipelines that precompile the bundle in a prior step, add `--no-auto-compile` to `sker check` / `sker consult` / `sker search` / `sker hook` / `sker mcp`: a missing, stale, or legacy-format bundle then fails with exit code `2` instead of being rebuilt implicitly.
