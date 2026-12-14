@@ -1,0 +1,23 @@
+{
+  "name": "@ai-timer/sker-linux-arm64-musl",
+  "version": "0.3.0",
+  "description": "Prebuilt native sker binary for Linux on arm64 (static musl).",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/ai-timer/sker",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ai-timer/sker.git"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin/sker"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

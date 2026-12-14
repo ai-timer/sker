@@ -1,0 +1,43 @@
+{
+  "name": "@ai-timer/sker",
+  "version": "0.3.0",
+  "description": "Sker CLI: offline-first architectural rule engine and agent gate for AI coding agents (prebuilt native binary launcher)",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/ai-timer/sker",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ai-timer/sker.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ai-timer/sker/issues"
+  },
+  "keywords": [
+    "sker",
+    "ai",
+    "agent",
+    "guardrails",
+    "architecture",
+    "lint",
+    "mcp"
+  ],
+  "bin": {
+    "sker": "bin/sker.js"
+  },
+  "files": [
+    "bin/sker.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=16"
+  },
+  "optionalDependencies": {
+    "@ai-timer/sker-darwin-arm64": "0.3.0",
+    "@ai-timer/sker-darwin-x64": "0.3.0",
+    "@ai-timer/sker-linux-x64-musl": "0.3.0",
+    "@ai-timer/sker-linux-arm64-musl": "0.3.0",
+    "@ai-timer/sker-win32-x64": "0.3.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

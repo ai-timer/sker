@@ -38,25 +38,67 @@ AI coding agents accelerate development, but they often lack repository-specific
 
 ---
 
+## What's New in v0.3.0
+
+- **Transparent Auto-Compile**: `check`, `consult`, `search`, `hook`, and `mcp` compare a source fingerprint (`.sker.yaml` chain + `.sker.lock` + `.sker/rules/**` + `.sker/detectors/**`) against the compiled bundle and silently rebuild `.sker/bundle.rkyv` when it is missing or stale. Concurrent processes serialize on `.sker/.compile.lock`, and rebuilds never touch Git-tracked `AGENTS.md` / `SKILL.md`.
+- **Read-only CI gate**: `sker compile --check` verifies bundle freshness and projection drift without writing anything (exit `0` / `1` / `2`); `--no-auto-compile` disables implicit rebuilds for strict read-only pipelines.
+- **Version safety**: `.sker/bundle.rkyv` carries a 16-byte magic/schema header (legacy v0.2 caches are rebuilt safely instead of failing with `corrupt bundle archive`), and `min_version` in `.sker.yaml` or a `.sker-version` file blocks outdated binaries with an explicit upgrade message.
+- **Monorepo-ready**: without `--repo`, Sker discovers the nearest `.sker.yaml` by walking upward to the `.git` boundary, stores the bundle in that active root, and inherits ancestor rules without allowing sub-packages to downgrade ancestor `BLOCK` rules.
+- **Zero-friction distribution**: zero-script npm packages, prebuilt PyPI wheels, `cargo-binstall` metadata, `mise` version pinning, and the portable `.sker/bin/skerw` wrapper with a unified MCP/Hook resolution chain.
+
+---
+
 ## Quick Install
 
-### Option 1: Official Shell Installer (macOS & Linux)
+> Every channel below ships the same `v0.3.0` binaries. npm and PyPI artifacts are packed from the verified GitHub Release archives of the same version, so their binaries match the release `sha256.sum`.
+
+### Option 1: npm (Node.js / TypeScript, zero install scripts)
 ```bash
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.2.1/sker-installer.sh | sh
+npm install --save-dev @ai-timer/sker
+npx --no-install sker --version
+```
+Works under `npm install --ignore-scripts`: the main package declares five platform packages as `optionalDependencies` (`darwin-arm64`, `darwin-x64`, `linux-x64-musl`, `linux-arm64-musl`, `win32-x64`) and contains **no install-time lifecycle scripts**.
+
+### Option 2: PyPI (Python & polyglot, prebuilt binary wheels)
+```bash
+pip install sker-cli
+uvx --from sker-cli sker --version
+```
+No Rust toolchain and no C compiler are required.
+
+### Option 3: cargo-binstall (Rust, no compilation)
+```bash
+cargo binstall --git https://github.com/ai-timer/sker sker
 ```
 
-### Option 2: Homebrew (macOS)
+### Option 4: mise (team-wide version pinning)
+```toml
+# .mise.toml
+[tools]
+"ubi:ai-timer/sker" = "0.3.0"
+```
+```bash
+mise install
+sker --version
+```
+
+### Option 5: Official Shell Installer (macOS & Linux)
+```bash
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ai-timer/sker/releases/download/v0.3.0/sker-installer.sh | sh
+```
+
+### Option 6: Homebrew (macOS)
 ```bash
 brew install ai-timer/tap/sker
 ```
-
-> These installers track the `v0.2.1` release, including 7 language preset packs, rule preview/selective import, remote playbook sync, deterministic rule capture, hybrid retrieval, HTTP MCP, PostToolUse micro-checks, and governance workflows. See [CHANGELOG.md](CHANGELOG.md).
 
 ### Build from Source
 ```bash
 cargo build --release -p sker
 ./target/release/sker --version
 ```
+
+> **No global install?** Run `sker init --wrapper` once and commit `.sker/bin/skerw` (plus `.sker/bin/skerw.cmd`): teammates and AI hosts execute it directly without a preinstalled CLI. See [Agent Integration](docs/agent-integration.md).
 
 ---
 
@@ -73,7 +115,7 @@ sker doctor
 # 3. Freeze existing code debt (daily checks focus only on incremental git diff)
 sker baseline freeze
 
-# 4. Run local incremental check
+# 4. Run local incremental check (Auto-Compile rebuilds a missing/stale bundle silently)
 sker check
 
 # 5. Query relevant guardrails before making changes
@@ -82,7 +124,17 @@ sker consult "use raw sql query" src/db/
 # 6. Enable additional agent integrations as needed
 sker agent list
 sker agent add claude
+
+# 7. Optional: commit a portable wrapper so teammates need no global install
+sker init --wrapper
+
+# 8. Optional: read-only drift gate for CI
+sker compile --check
 ```
+
+> **Auto-Compile**: after `git clone` or `git pull`, `check` / `consult` / `search` / `hook` / `mcp` rebuild `.sker/bundle.rkyv` automatically — no manual `sker compile` step. Pass `--no-auto-compile` to forbid implicit rebuilds in strict read-only pipelines.
+
+> **Monorepo**: run Sker from any subdirectory. Without `--repo`, Sker walks upward to the nearest `.sker.yaml` (stopping at the `.git` boundary), stores the bundle in that active root, and inherits ancestor rules; sub-packages may add or tighten rules but can never downgrade an ancestor `BLOCK` rule. An explicit `--repo <path>` always wins.
 
 ---
 
@@ -112,14 +164,22 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Install Sker CLI (pin the version explicitly)
+        run: pip install sker-cli==0.3.0   # or: npm install --save-dev @ai-timer/sker@0.3.0
+
+      - name: Verify compiled bundle and projections (read-only)
+        run: sker compile --check
+
       - name: Run Sker CI Check
-        uses: ai-timer/sker/action@v0.2.1
+        uses: ai-timer/sker/action@v0.3.0
         with:
           sker-path: sker
           sarif-file: sker-results.sarif
           report-file: sker-check-report.json
           protected-agent-label: agent-authored
 ```
+
+> `sker compile --check` never writes to the workspace: it exits `1` when `.sker/bundle.rkyv` is stale or when the Git-tracked `AGENTS.md` / `SKILL.md` projections drift, and `2` on invalid configuration or a `min_version` mismatch.
 
 ---
 
@@ -131,10 +191,10 @@ To deploy the dashboard without cloning the Rust repository, download the Compos
 
 ```bash
 mkdir -p sker-ledger && cd sker-ledger
-curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.2.1/apps/sker-ledger/docker-compose.yml
-curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.2.1/apps/sker-ledger/.env.example
+curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.3.0/apps/sker-ledger/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/ai-timer/sker/v0.3.0/apps/sker-ledger/.env.example
 cp .env.example .env        # Edit and set LEDGER_BEARER_TOKEN
-docker compose up -d        # Pulls public image ghcr.io/ai-timer/sker-ledger:v0.2.1
+docker compose up -d        # Pulls public image ghcr.io/ai-timer/sker-ledger:v0.3.0
 # Dashboard: http://localhost:8080/dashboard
 ```
 

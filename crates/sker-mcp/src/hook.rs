@@ -129,6 +129,22 @@ pub fn handle(input: &PreToolUseInput) -> HookOutput {
     handle_with_repo(input, None)
 }
 
+/// Evaluate a PreToolUse event after bringing the injected bundle up to date.
+///
+/// Returns `Err` only when the freshness guard itself refuses to continue (stale
+/// bundle with Auto-Compile disabled, `min_version` mismatch, I/O failure); the
+/// caller must surface it instead of degrading to the heuristic fallback.
+pub fn handle_with_freshness(
+    input: &PreToolUseInput,
+    repo: Option<&Path>,
+    freshness: Option<&crate::freshness::BundleFreshnessGuard>,
+) -> Result<HookOutput, sker_schema::CompileError> {
+    if let Some(guard) = freshness {
+        guard.ensure_fresh()?;
+    }
+    Ok(handle_with_repo(input, repo))
+}
+
 pub fn handle_with_repo(input: &PreToolUseInput, repo: Option<&Path>) -> HookOutput {
     let name = input.tool_name.as_deref().unwrap_or("");
     let is_sker = is_sker_tool(name);

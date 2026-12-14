@@ -37,6 +37,12 @@ pub enum Command {
             help = "Update or generate .sker.lock for federated rule sources"
         )]
         update_lock: bool,
+
+        #[arg(
+            long,
+            help = "Read-only drift gate: exit 0 when fresh, 1 on drift, 2 on invalid workspace"
+        )]
+        check: bool,
     },
 
     #[command(about = "Synchronize configured remote rule sources and update .sker.lock")]
@@ -131,6 +137,12 @@ pub enum Command {
             help = "Path to agent credential file [default: .sker/credential.json]"
         )]
         credential: Option<PathBuf>,
+
+        #[arg(
+            long = "no-auto-compile",
+            help = "Never rebuild a stale bundle implicitly; fail with exit code 2 instead"
+        )]
+        no_auto_compile: bool,
     },
 
     #[command(about = "Retrieve applicable rules by intent and target paths")]
@@ -159,6 +171,12 @@ pub enum Command {
 
         #[arg(long, default_value = ".", help = "Path to target repository root")]
         repo: PathBuf,
+
+        #[arg(
+            long = "no-auto-compile",
+            help = "Never rebuild a stale bundle implicitly; fail with exit code 2 instead"
+        )]
+        no_auto_compile: bool,
     },
 
     #[command(about = "Full-text rule search by keyword or tag")]
@@ -177,6 +195,12 @@ pub enum Command {
 
         #[arg(long, default_value = ".", help = "Path to target repository root")]
         repo: PathBuf,
+
+        #[arg(
+            long = "no-auto-compile",
+            help = "Never rebuild a stale bundle implicitly; fail with exit code 2 instead"
+        )]
+        no_auto_compile: bool,
     },
 
     #[command(about = "Generate BLAKE3 compliance credential for agent diffs")]
@@ -267,6 +291,12 @@ pub enum Command {
             help = "Automatically import starter preset rules for detected languages"
         )]
         with_presets: bool,
+
+        #[arg(
+            long,
+            help = "Generate the portable .sker/bin/skerw + .sker/bin/skerw.cmd launcher pair"
+        )]
+        wrapper: bool,
     },
 
     #[command(about = "Manage embedded rule templates")]
@@ -350,6 +380,12 @@ pub enum Command {
             help = "Additional allowed HTTP Host values"
         )]
         allowed_hosts: Vec<String>,
+
+        #[arg(
+            long = "no-auto-compile",
+            help = "Never rebuild a stale bundle implicitly; fail with exit code 2 instead"
+        )]
+        no_auto_compile: bool,
     },
 
     #[command(about = "Execute tool-use / pre-save interception hook")]
@@ -380,6 +416,12 @@ pub enum Command {
             help = "Post-tool-use microcheck watchdog budget in milliseconds"
         )]
         budget_ms: u64,
+
+        #[arg(
+            long = "no-auto-compile",
+            help = "Never rebuild a stale bundle implicitly; fail with exit code 2 instead"
+        )]
+        no_auto_compile: bool,
     },
 }
 

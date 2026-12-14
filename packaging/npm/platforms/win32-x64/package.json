@@ -1,0 +1,23 @@
+{
+  "name": "@ai-timer/sker-win32-x64",
+  "version": "0.3.0",
+  "description": "Prebuilt native sker binary for Windows on x64 (win32-x64).",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/ai-timer/sker",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ai-timer/sker.git"
+  },
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/sker.exe"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
