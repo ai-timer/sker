@@ -75,10 +75,12 @@ pub fn add(
     }
 
     // Configure managed block and MCP file
-    crate::commands::init::install_agent_integration(&repo, &new_agent)?;
+    let profile = crate::commands::init::EcosystemProfile::detect(&repo)?;
+    let launch = crate::commands::init::LaunchCommand::resolve(&profile);
+    crate::commands::init::install_agent_integration(&repo, &new_agent, &launch)?;
 
     // Regenerate projections
-    super::compile::run(&repo, None, None, false)?;
+    super::compile::run(Some(&repo), None, None, false, false)?;
 
     println!("added agent integration: {agent_name}");
     Ok(())

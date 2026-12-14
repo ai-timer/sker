@@ -83,6 +83,12 @@ tags: [python]
 
 fn write_rule_and_compile(repo: &PathBuf) {
     fs::create_dir_all(repo.join(".sker/rules")).unwrap();
+    // Scope discovery walks upward to the nearest `.sker.yaml`.
+    fs::write(
+        repo.join(".sker.yaml"),
+        "schema_version: sker.config/v1\nlanguages: []\nagents: []\nrules: []\n",
+    )
+    .unwrap();
     fs::write(repo.join(".sker/rules/no-eval.yaml"), EVAL_RULE.trim()).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_sker"))
         .args(["compile", "--repo"])

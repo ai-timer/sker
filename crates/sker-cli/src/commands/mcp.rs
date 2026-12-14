@@ -1,4 +1,4 @@
-use super::{bundle, find_repo};
+use super::support;
 use anyhow::{Context, Result, bail};
 use axum::{
     Router,
@@ -15,19 +15,26 @@ use sker_schema::RuleBundle;
 use std::{net::IpAddr, path::Path, sync::Arc};
 
 pub async fn run(
-    repo: &Path,
+    repo: Option<&Path>,
     http: Option<&str>,
     token: Option<&str>,
     allowed_hosts: &[String],
+    no_auto_compile: bool,
 ) -> Result<()> {
-    let repo = find_repo(repo)?;
     let Some(bind_addr) = http else {
         if token.is_some() || !allowed_hosts.is_empty() {
             bail!("--token and --allowed-hosts require --http");
         }
-        let rule_bundle = Arc::new(bundle(&repo)?);
-        let proposals_dir = repo.join(".sker/proposals");
-        let server = sker_mcp::SkerServer::new(rule_bundle.as_ref().clone(), proposals_dir);
+        let scope = support::discover_scope(repo)?;
+        support::check_min_version(&scope)?;
+        let guard = support::freshness_guard(&scope, no_auto_compile);
+        guard
+            .ensure_fresh()
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let rule_bundle = Arc::new(support::bundle_in_scope(&scope, None)?);
+        let proposals_dir = scope.active_root.join(".sker/proposals");
+        let server = sker_mcp::SkerServer::new(rule_bundle.as_ref().clone(), proposals_dir)
+            .with_freshness(Arc::clone(&guard));
         return sker_mcp::serve_stdio(server).await;
     };
 
@@ -55,7 +62,10 @@ pub async fn run(
     let auth = AuthConfig::new(Some(hosts), token.map(str::to_owned));
     validate_bind_policy(bind_addr, &auth)?;
 
-    let rule_bundle = Arc::new(bundle(&repo)?);
+    // The network endpoint keeps the bundle it was started with: it never
+    // rebuilds or writes to disk while serving requests.
+    let (scope, _outcome) = support::prepare(repo, no_auto_compile)?;
+    let rule_bundle = Arc::new(support::bundle_in_scope(&scope, None)?);
     let router = router(rule_bundle, auth);
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;

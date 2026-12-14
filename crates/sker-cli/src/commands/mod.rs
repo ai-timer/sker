@@ -30,7 +30,14 @@ pub async fn run(command: Command) -> Result<()> {
             playbook,
             out,
             update_lock,
-        } => compile::run(&repo, playbook.as_deref(), out.as_deref(), update_lock),
+            check,
+        } => compile::run(
+            Some(&repo),
+            playbook.as_deref(),
+            out.as_deref(),
+            update_lock,
+            check,
+        ),
         Command::Capture {
             repo,
             source,
@@ -66,15 +73,17 @@ pub async fn run(command: Command) -> Result<()> {
             json,
             base,
             credential,
-        } => check::run(
-            &repo,
-            bundle.as_deref(),
+            no_auto_compile,
+        } => check::run(check::CheckOptions {
+            path: Some(&repo),
+            bundle_override: bundle.as_deref(),
             ci,
-            sarif.as_deref(),
-            json.as_deref(),
-            base.as_deref(),
-            credential.as_deref(),
-        ),
+            sarif: sarif.as_deref(),
+            json_path: json.as_deref(),
+            base: base.as_deref(),
+            credential: credential.as_deref(),
+            no_auto_compile,
+        }),
         Command::Consult {
             bundle,
             intent,
@@ -82,6 +91,7 @@ pub async fn run(command: Command) -> Result<()> {
             pos_intent,
             pos_paths,
             repo,
+            no_auto_compile,
         } => {
             let actual_intent = intent.or(pos_intent).unwrap_or_default();
             let actual_paths = if !named_paths.is_empty() {
@@ -89,22 +99,34 @@ pub async fn run(command: Command) -> Result<()> {
             } else {
                 pos_paths
             };
-            interaction::consult(&repo, bundle.as_deref(), &actual_intent, &actual_paths)
+            interaction::consult(
+                Some(&repo),
+                bundle.as_deref(),
+                &actual_intent,
+                &actual_paths,
+                no_auto_compile,
+            )
         }
         Command::Search {
             bundle,
             query,
             pos_query,
             repo,
+            no_auto_compile,
         } => {
             let actual_query = query.or(pos_query).unwrap_or_default();
-            interaction::search(&repo, bundle.as_deref(), &actual_query)
+            interaction::search(
+                Some(&repo),
+                bundle.as_deref(),
+                &actual_query,
+                no_auto_compile,
+            )
         }
         Command::Attest {
             repo,
             semantic,
             output,
-        } => interaction::attest(&repo, &semantic, output.as_deref()),
+        } => interaction::attest(Some(&repo), &semantic, output.as_deref()),
         Command::VerifyCredential {
             credential,
             report,
@@ -120,8 +142,8 @@ pub async fn run(command: Command) -> Result<()> {
             entry,
             rationale,
             repo,
-        } => interaction::propose(&repo, &entry, &rationale),
-        Command::Replay { from, to, repo } => interaction::replay(&repo, &from, &to),
+        } => interaction::propose(Some(&repo), &entry, &rationale),
+        Command::Replay { from, to, repo } => interaction::replay(Some(&repo), &from, &to),
         Command::Rule { operation, repo } => match operation {
             crate::RuleCommand::Template { operation } => run_template(&repo, operation),
         },
@@ -135,7 +157,8 @@ pub async fn run(command: Command) -> Result<()> {
             agents,
             git_hooks,
             with_presets,
-        } => init::run(&repo, &agents, git_hooks, with_presets),
+            wrapper,
+        } => init::run(&repo, &agents, git_hooks, with_presets, wrapper),
         Command::Agent { operation, repo } => match operation {
             crate::AgentCommand::List => agent::list(&repo),
             crate::AgentCommand::Add {
@@ -183,19 +206,31 @@ pub async fn run(command: Command) -> Result<()> {
             http,
             token,
             allowed_hosts,
-        } => mcp::run(&repo, http.as_deref(), token.as_deref(), &allowed_hosts).await,
+            no_auto_compile,
+        } => {
+            mcp::run(
+                Some(&repo),
+                http.as_deref(),
+                token.as_deref(),
+                &allowed_hosts,
+                no_auto_compile,
+            )
+            .await
+        }
         Command::Hook {
             repo,
             event,
             pos_event,
             hard_block,
             budget_ms,
+            no_auto_compile,
         } => hook::run(
-            &repo,
+            Some(&repo),
             event.as_deref(),
             pos_event.as_deref(),
             hard_block,
             budget_ms,
+            no_auto_compile,
         ),
     }
 }
