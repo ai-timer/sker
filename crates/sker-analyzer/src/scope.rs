@@ -273,10 +273,18 @@ mod tests {
     fn read_detector_reports_every_attempted_root_when_missing() {
         let basis = ScopeBasis::from_scope(&scope(), "/repo");
         let error = basis.read_detector("detectors/missing.yaml").unwrap_err();
+        let normalized_error = error.replace('\\', "/");
 
-        assert!(error.contains("detectors/missing.yaml"), "{error}");
         assert!(
-            error.contains("/repo/apps/web/detectors/missing.yaml"),
+            normalized_error.contains("detectors/missing.yaml"),
+            "{error}"
+        );
+        assert!(
+            normalized_error.contains("/repo/apps/web/detectors/missing.yaml"),
+            "{error}"
+        );
+        assert!(
+            normalized_error.contains("/repo/detectors/missing.yaml"),
             "{error}"
         );
     }
