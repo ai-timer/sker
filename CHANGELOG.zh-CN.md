@@ -9,7 +9,7 @@
 
 ## [Unreleased]
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-12-22
 
 ### Added
 - **透明按需 Auto-Compile**：`check`、`consult`、`search`、`hook`、`mcp` 会针对 `.sker.yaml` 配置链、`.sker.lock`、`.sker/rules/**` 与 `.sker/detectors/**` 计算确定性源码指纹；当产物缺失或过期时静默重建 `.sker/bundle.rkyv` 与 `.sker/bundle.sha256`。重建由 `.sker/.compile.lock` 独占文件锁串行化，先写临时文件再原子替换，且**绝不修改受 Git 跟踪的 `AGENTS.md` / `SKILL.md`**。

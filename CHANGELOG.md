@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-12-22
 
 ### Added
 - **Transparent Auto-Compile**: `check`, `consult`, `search`, `hook`, and `mcp` compute a deterministic source fingerprint over the `.sker.yaml` chain, `.sker.lock`, `.sker/rules/**`, and `.sker/detectors/**`, then silently rebuild `.sker/bundle.rkyv` and `.sker/bundle.sha256` when the bundle is missing or stale. Rebuilds serialize on the exclusive `.sker/.compile.lock` file lock, write temporary files followed by atomic renames, and never modify Git-tracked `AGENTS.md` / `SKILL.md`.
