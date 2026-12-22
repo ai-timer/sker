@@ -19,10 +19,22 @@ No install-time lifecycle scripts run, so the package works unchanged in environ
 ## Usage
 
 ```bash
-npx --no-install sker --version
-npx --no-install sker check
+npx --no-install @ai-timer/sker --version
+npx --no-install @ai-timer/sker check
 ./node_modules/.bin/sker consult "use raw sql query" src/db/
 ```
+
+Or add it to your `package.json` `"scripts"` where `sker` resolves directly from `node_modules/.bin`:
+
+```json
+{
+  "scripts": {
+    "check": "sker check"
+  }
+}
+```
+
+Use `npx --no-install @ai-timer/sker check` rather than bare `npx --no-install sker` when invoking via `npx`, so package managers do not confuse the scoped package with an unrelated `sker` package.
 
 The launcher resolves the platform binary and passes every argument, the standard streams, and the exit code
 straight through, so scripts and CI keep the exact native behaviour.
@@ -51,4 +63,4 @@ official release artifact.
 
 ## License
 
-Apache-2.0. See [LICENSE](https://github.com/ai-timer/sker/blob/main/LICENSE).
+Apache-2.0. See [LICENSE](https://github.com/ai-timer/sker/blob/master/LICENSE).

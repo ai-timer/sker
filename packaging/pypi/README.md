@@ -49,4 +49,4 @@ a published wheel is bit-for-bit identical to the matching release archive and m
 
 ## License
 
-Apache-2.0. See [LICENSE](https://github.com/ai-timer/sker/blob/main/LICENSE).
+Apache-2.0. See [LICENSE](https://github.com/ai-timer/sker/blob/master/LICENSE).
