@@ -1,10 +1,10 @@
-# Standalone ecosystem publishing for npm and PyPI.
+# Standalone ecosystem publishing for npm and PyPI via OIDC Trusted Publishing.
 #
 # This workflow is intentionally isolated from the cargo-dist managed
 # .github/workflows/release.yml: it runs after the Release workflow completes
 # and never blocks the GitHub Release, Homebrew, or Docker publishing.
-# A missing registry credential skips that ecosystem with an audit notice;
-# a configured credential that fails to publish fails the job.
+# Publishing can be skipped per ecosystem with repository variables
+# (SKIP_NPM_PUBLISH / SKIP_PYPI_PUBLISH).
 
 name: Publish Ecosystems
 
@@ -88,7 +88,7 @@ jobs:
   publish-npm:
     name: Publish npm packages
     needs: resolve-release
-    if: needs.resolve-release.outputs.publish == 'true'
+    if: ${{ needs.resolve-release.outputs.publish == 'true' && vars.SKIP_NPM_PUBLISH != 'true' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -114,27 +114,13 @@ jobs:
           cd "$RUNNER_TEMP/release-assets"
           sha256sum -c sha256.sum
 
-      - name: Check npm credentials
-        id: auth
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -n "${NPM_TOKEN:-}" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::NPM_TOKEN is not configured; skipping npm publishing."
-          fi
-
       - name: Set up Node.js
-        if: steps.auth.outputs.present == 'true'
         uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: 24
           registry-url: https://registry.npmjs.org
 
       - name: Stage platform packages
-        if: steps.auth.outputs.present == 'true'
         env:
           ASSETS: ${{ runner.temp }}/release-assets
           VERSION: ${{ needs.resolve-release.outputs.version }}
@@ -203,9 +189,6 @@ jobs:
           PY
 
       - name: Publish platform packages
-        if: steps.auth.outputs.present == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           for package_dir in packaging/npm/platforms/*/; do
@@ -214,9 +197,6 @@ jobs:
           done
 
       - name: Publish main package
-        if: steps.auth.outputs.present == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           cd packaging/npm/sker
@@ -225,8 +205,11 @@ jobs:
   publish-pypi:
     name: Publish PyPI wheels
     needs: resolve-release
-    if: needs.resolve-release.outputs.publish == 'true'
+    if: ${{ needs.resolve-release.outputs.publish == 'true' && vars.SKIP_PYPI_PUBLISH != 'true' }}
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -248,20 +231,7 @@ jobs:
           cd "$RUNNER_TEMP/release-assets"
           sha256sum -c sha256.sum
 
-      - name: Check PyPI credentials
-        id: auth
-        env:
-          PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          if [ -n "${PYPI_API_TOKEN:-}" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::PYPI_API_TOKEN is not configured; skipping PyPI publishing."
-          fi
-
       - name: Build wheels from release binaries
-        if: steps.auth.outputs.present == 'true'
         env:
           ASSETS: ${{ runner.temp }}/release-assets
           VERSION: ${{ needs.resolve-release.outputs.version }}
@@ -375,13 +345,8 @@ jobs:
               print(f"built {wheel_path.name}")
           PY
 
-      - name: Upload wheels to PyPI
-        if: steps.auth.outputs.present == 'true'
-        env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-          OUT_DIR: ${{ runner.temp }}/wheels
-        run: |
-          set -euo pipefail
-          python3 -m pip install --upgrade twine
-          python3 -m twine upload --non-interactive "$OUT_DIR"/*.whl
+      - name: Publish wheels to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: ${{ runner.temp }}/wheels/
+          skip-existing: true
