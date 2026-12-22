@@ -12,6 +12,12 @@ on:
   workflow_run:
     workflows: ["Release"]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.3.0)"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -20,25 +26,31 @@ jobs:
   resolve-release:
     name: Resolve release tag
     if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push'
+      github.event.workflow_run.event == 'push')
     runs-on: ubuntu-22.04
     outputs:
       publish: ${{ steps.resolve.outputs.publish }}
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
     steps:
-      - name: Resolve tag from head_branch / head_sha
+      - name: Resolve release tag
         id: resolve
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
 
           tag=""
-          if [[ "$HEAD_BRANCH" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
+          elif [[ "$HEAD_BRANCH" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
             tag="$HEAD_BRANCH"
           else
             tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
@@ -53,7 +65,7 @@ jobs:
             exit 0
           fi
 
-          if ! gh release view "$tag" --json isDraft --jq '.isDraft' > release-state.txt 2>/dev/null; then
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' > release-state.txt; then
             echo "::notice::No GitHub Release found for $tag; skipping ecosystem publishing."
             echo "publish=false" >> "$GITHUB_OUTPUT"
             echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -94,7 +106,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/release-assets"
-          gh release download "$TAG" --dir "$RUNNER_TEMP/release-assets"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/release-assets"
 
       - name: Verify release assets
         run: |
@@ -228,7 +240,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/release-assets"
-          gh release download "$TAG" --dir "$RUNNER_TEMP/release-assets"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/release-assets"
 
       - name: Verify release assets
         run: |
