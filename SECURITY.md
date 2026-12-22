@@ -6,7 +6,6 @@ If you discover a potential security vulnerability in Sker, please **do not** op
 
 Instead, report it privately via:
 - **GitHub Private Vulnerability Reporting**: Open a draft advisory on the [Security Advisories](https://github.com/ai-timer/sker/security/advisories) page;
-- **Maintainer Email**: `security@ai-timer.org`.
 
 Please include steps to reproduce, a proof-of-concept (PoC) if available, and the potential impact. Maintainers will acknowledge and respond within 48 hours.
 

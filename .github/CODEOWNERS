@@ -1,7 +1,7 @@
 # Sker Codeowners file
 # Critical governance policies and root configuration require review by maintainers
 
-/.sker/              @ai-timer
-/Cargo.toml          @ai-timer
-/dist-workspace.toml @ai-timer
-/.github/workflows/  @ai-timer
+/.sker/              @timerwhou
+/Cargo.toml          @timerwhou
+/dist-workspace.toml @timerwhou
+/.github/workflows/  @timerwhou

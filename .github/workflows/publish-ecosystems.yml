@@ -260,8 +260,10 @@ jobs:
           import base64
           import hashlib
           import stat
+          import subprocess
           import sys
           import tarfile
+          import tempfile
           import zipfile
           from pathlib import Path
 
@@ -272,11 +274,19 @@ jobs:
 
           DIST = "sker_cli"
           PLATFORMS = {
-              "aarch64-apple-darwin": ("tar.xz", "sker", "macosx_11_0_arm64"),
-              "x86_64-apple-darwin": ("tar.xz", "sker", "macosx_10_13_x86_64"),
-              "x86_64-unknown-linux-musl": ("tar.xz", "sker", "musllinux_1_2_x86_64"),
-              "aarch64-unknown-linux-musl": ("tar.xz", "sker", "musllinux_1_2_aarch64"),
-              "x86_64-pc-windows-msvc": ("zip", "sker.exe", "win_amd64"),
+              "aarch64-apple-darwin": ("tar.xz", "sker", ("macosx_11_0_arm64",)),
+              "x86_64-apple-darwin": ("tar.xz", "sker", ("macosx_10_13_x86_64",)),
+              "x86_64-unknown-linux-musl": (
+                  "tar.xz",
+                  "sker",
+                  ("manylinux_2_17_x86_64", "manylinux2014_x86_64", "musllinux_1_2_x86_64"),
+              ),
+              "aarch64-unknown-linux-musl": (
+                  "tar.xz",
+                  "sker",
+                  ("manylinux_2_17_aarch64", "manylinux2014_aarch64", "musllinux_1_2_aarch64"),
+              ),
+              "x86_64-pc-windows-msvc": ("zip", "sker.exe", ("win_amd64",)),
           }
 
 
@@ -320,17 +330,25 @@ jobs:
               return f"{path},sha256={digest},{len(content)}"
 
 
-          for target, (ext, binary_name, platform_tag) in PLATFORMS.items():
+          for target, (ext, binary_name, platform_tags) in PLATFORMS.items():
               binary = read_binary(assets / f"sker-{target}.{ext}", binary_name)
+              if target == "x86_64-unknown-linux-musl":
+                  with tempfile.TemporaryDirectory() as tmp_dir:
+                      probe = Path(tmp_dir) / binary_name
+                      probe.write_bytes(binary)
+                      probe.chmod(0o755)
+                      subprocess.run(["./" + binary_name, "--version"], cwd=tmp_dir, check=True)
               dist_info = f"{DIST}-{version}.dist-info"
               data_dir = f"{DIST}-{version}.data"
+              tag_lines = "".join(f"Tag: py3-none-{tag}\n" for tag in platform_tags)
               wheel_meta = (
                   "Wheel-Version: 1.0\n"
                   "Generator: sker-publish-ecosystems\n"
                   "Root-Is-Purelib: false\n"
-                  f"Tag: py3-none-{platform_tag}\n"
+                  f"{tag_lines}"
               )
-              wheel_path = out_dir / f"{DIST}-{version}-py3-none-{platform_tag}.whl"
+              joined_tags = ".".join(platform_tags)
+              wheel_path = out_dir / f"{DIST}-{version}-py3-none-{joined_tags}.whl"
               with zipfile.ZipFile(wheel_path, "w", zipfile.ZIP_DEFLATED) as zf:
                   record = [
                       add_entry(zf, f"{data_dir}/scripts/{binary_name}", binary, 0o755),
